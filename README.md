@@ -53,6 +53,9 @@ the last 60 days of the contract window.
 
 [Wallet discovery](scripts/Wallet.tsx) uses wagmi Core and injected EIP-1193
 providers, including EIP-6963 announcements. Mobile users need an injecting browser.
+The Gallery restores only the last selected connector. If that provider is
+missing, choose a wallet again. Disconnect clears the choice without
+activating another authorized provider. It does not erase pending requests.
 There is no QR relay. The [Safe integration](scripts/safe.ts) runs in the official
 Safe web app frame on Mainnet. Read-only Safes cannot propose transactions.
 
@@ -64,6 +67,14 @@ the same tab can resume tracking an accepted proposal or transaction after reloa
 Check status retries reads only. A confirmed refresh stays locked until a newer
 activity timestamp arrives. If storage is blocked, the tab closes or the wallet
 returns no identifier, check wallet or Safe history and Etherscan before retrying.
+
+Before handing an injected transaction to the wallet, the Gallery saves
+a pending request for the Mainnet account in the current tab. Explicit
+rejection allows another attempt. After an interrupted request or a lost
+response, check the wallet history and Etherscan for that account and
+action. Wait while any request or transaction is pending. The recovery
+buttons record the outcome you verified and never submit a transaction.
+Reload recovery requires writable session storage and does not span tabs.
 
 A temporary Safe identity error pauses writes without navigating away. If a
 reload interrupts a Safe request before its ID arrives, check the matching

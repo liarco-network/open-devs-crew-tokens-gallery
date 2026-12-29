@@ -4,12 +4,12 @@ import {
   createConfig,
   createStorage,
   disconnect,
-  getConnection,
+  getConnections,
   getConnectors,
   injected,
   reconnect,
   switchChain,
-  watchConnection,
+  watchConnections,
   watchConnectors,
   type Connector,
 } from '@wagmi/core';
@@ -70,6 +70,7 @@ interface Wallet {
   ready: boolean;
   wrongChain: boolean;
   connectors: readonly Connector[];
+  connector?: Connector;
   safe?: SafeSession;
   safeUnavailable: boolean;
   embedded: boolean;
@@ -83,7 +84,9 @@ export const useWallet = () => useContext(Context)!;
 export function WalletProvider({ children }: { children: ReactNode }) {
   const embedded = window.parent !== window;
   const [ready, setReady] = useState(false);
-  const [connection, setConnection] = useState(() => getConnection(config));
+  const [connections, setConnections] = useState(() => getConnections(config));
+  const [selected, setSelected] = useState<Connector>();
+  const connection = selected && connections.find((item) => item.connector.uid === selected.uid);
   const [connectors, setConnectors] = useState(() => getConnectors(config));
   const [safeUnavailable, setSafeUnavailable] = useState(false);
   const [safe, setSafe] = useState<SafeSession>();
@@ -114,10 +117,18 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         clearTimeout(timer);
       };
     }
-    const stop = watchConnection(config, { onChange: setConnection });
+    const stop = watchConnections(config, { onChange: setConnections });
     const stopList = watchConnectors(config, { onChange: setConnectors });
     setConnectors(getConnectors(config));
-    void reconnect(config)
+    // An empty connector list makes wagmi try every announced provider.
+    async function restore() {
+      const id = await config.storage?.getItem('recentConnectorId');
+      const connector = getConnectors(config).find((item) => item.id === id);
+      if (!connector) return;
+      const restored = await reconnect(config, { connectors: [connector] });
+      if (restored.length) setSelected(connector);
+    }
+    void restore()
       .catch(() => toast.error('Could not reconnect. Please connect manually.'))
       .finally(() => setReady(true));
     return () => {
@@ -126,27 +137,48 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     };
   }, [embedded]);
   const announced = connectors.filter((c) => c.id !== 'injected');
-  const address = embedded ? safe?.address : connection.address && getAddress(connection.address);
+  const address = embedded ? safe?.address : connection?.accounts[0] && getAddress(connection.accounts[0]);
   const value: Wallet = {
     ready,
     address,
     safe,
     embedded,
     safeUnavailable,
-    wrongChain: !!address && (embedded ? safe?.chainId : connection.chainId) !== mainnet.id,
+    wrongChain: !!address && (embedded ? safe?.chainId : connection?.chainId) !== mainnet.id,
+    connector: connection?.connector,
     connectors: announced.length ? announced : connectors,
     async choose(connector) {
+      setReady(false);
       try {
-        await connect(config, { connector });
+        if (!getConnections(config).some((item) => item.connector.uid === connector.uid)) {
+          await connect(config, { connector });
+        } else {
+          await config.storage?.setItem('recentConnectorId', connector.id);
+        }
+        setSelected(connector);
       } catch {
         toast.error('Open an Ethereum wallet in this browser and approve the connection.');
+      } finally {
+        setReady(true);
       }
     },
-    leave() {
-      void disconnect(config).catch(() => toast.error('Could not disconnect.'));
+    async leave() {
+      if (!connection) return;
+      setReady(false);
+      setSelected(undefined);
+      try {
+        await config.storage?.removeItem('recentConnectorId');
+        await disconnect(config, { connector: connection.connector });
+      } catch {
+        toast.error('Check your wallet permissions. The provider did not confirm disconnection.');
+      } finally {
+        // Disconnect may promote a different connection internally. Never restore it.
+        await config.storage?.removeItem('recentConnectorId');
+        setReady(true);
+      }
     },
     switchNetwork() {
-      void switchChain(config, { chainId: mainnet.id }).catch(() =>
+      void switchChain(config, { connector: selected, chainId: mainnet.id }).catch(() =>
         toast.error('Switch to Ethereum Mainnet in your wallet.', { position: 'bottom-center' }),
       );
     },

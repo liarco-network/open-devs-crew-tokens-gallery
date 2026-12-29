@@ -187,6 +187,11 @@ async function inject(page) {
       async request({ method, params }) {
         if (method === 'eth_sendTransaction') {
           window.lastTx = params[0];
+          sessionStorage.requests = String(Number(sessionStorage.requests || 0) + 1);
+          if (window.waiting)
+            return new Promise((resolve) => (window.release = () => resolve('0x' + 'aa'.repeat(32))));
+          if (window.invalidHash) return '0x';
+          if (window.providerError) throw Object.assign(new Error('Provider disconnected'), { code: 4900 });
           window.submissions = (window.submissions || 0) + 1;
           if (window.rejectSend) throw Object.assign(new Error('Rejected'), { code: 4001 });
           return '0x' + (window.revert ? 'bb' : 'aa').repeat(32);
@@ -242,7 +247,7 @@ async function openSafe(page) {
         return
       }
       const data={
-        getSafeInfo:{chainId:1,safeAddress,isReadOnly:false,threshold:2},
+        getSafeInfo:{chainId:1,safeAddress,isReadOnly:!!window.readOnly,threshold:2},
         rpcCall:'0x',sendTransactions:{safeTxHash},
         getTxBySafeTxHash:{safeAddress,txStatus:window.statusOverride || (window.executed?'SUCCESS':'AWAITING_CONFIRMATIONS'),
           detailedExecutionInfo:{safeTxHash},txHash:'0x'+'aa'.repeat(32)}
@@ -690,4 +695,201 @@ regression('Safe identity outage pauses new writes until the next successful pol
   await app.getByText(/Safe connection interrupted/).waitFor({ state: 'hidden' });
   assert.ok(await refresh.isEnabled());
   assert.equal(await page.evaluate(() => window.submissions || 0), 0);
+});
+
+const refresh = (app) => app.getByRole('button', { name: 'Refresh inactivity period', exact: true });
+regression('injected request before hash across normal navigation', async (page) => {
+  await openWallet(page);
+  await page.evaluate(() => (window.waiting = true));
+  await refresh(page).click();
+  await page.waitForFunction(() => window.release !== undefined);
+  await page.getByRole('link', { name: 'Gallery', exact: true }).click();
+  await page.waitForURL(origin + '/');
+  await page.getByRole('link', { name: 'Wallet', exact: true }).waitFor();
+  await page.getByText('Wallet Expiration Notice').waitFor();
+  await page.getByText(/Check your wallet history/).waitFor();
+  assert.equal(await refresh(page).count(), 0);
+  await page.getByRole('button', { name: 'I verified no successful or pending transaction' }).click();
+  await refresh(page).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+});
+regression('injected response received before navigation', async (page) => {
+  await openWallet(page);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(endpoint, async (route) => {
+    if (readName(route.request()) === 'eth_getTransactionReceipt') await held;
+    return route.fallback();
+  });
+  try {
+    await refresh(page).click();
+    await page.getByText('0x' + 'aa'.repeat(32), { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Gallery', exact: true }).click();
+    await page.waitForURL(origin + '/');
+    await page.getByText('0x' + 'aa'.repeat(32), { exact: true }).waitFor();
+    await page.getByText('Wallet Expiration Notice').waitFor();
+    assert.equal(await refresh(page).count(), 0);
+  } finally {
+    release();
+  }
+  await page.getByText(/reset successfully/).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+});
+async function announceProviders(page) {
+  await page.addInitScript(() => {
+    const wallets = [1, 2]
+      .filter((n) => String(n) !== sessionStorage.absent)
+      .map((n) => ({
+        info: {
+          uuid: '12345678-1234-4123-8123-12345678901' + n,
+          name: 'Provider ' + n,
+          icon: 'data:image/svg+xml,<svg/>',
+          rdns: 'example.provider' + n,
+        },
+        provider: {
+          on() {},
+          removeListener() {},
+          async request({ method }) {
+            if (['eth_accounts', 'eth_requestAccounts'].includes(method))
+              return ['0x' + String(n).repeat(40)];
+            if (method === 'eth_chainId') return '0x1';
+            if (method === 'wallet_revokePermissions') {
+              sessionStorage.revoked = String(n);
+              return null;
+            }
+            throw Error(method);
+          },
+        },
+      }));
+    window.addEventListener('eip6963:requestProvider', () =>
+      wallets.forEach((detail) =>
+        window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail })),
+      ),
+    );
+  });
+}
+regression('disconnect does not activate a second authorized EIP-6963 provider', async (page) => {
+  await announceProviders(page);
+  await page.goto(origin);
+  const choose = async (n) => {
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.getByRole('button', { name: 'Provider ' + n, exact: true }).click();
+    await page.getByRole('link', { name: 'Wallet', exact: true }).click();
+  };
+  await choose(1);
+  const button = page.getByRole('button', { name: /Manage wallet/ });
+  assert.equal(await button.getAttribute('aria-label'), 'Manage wallet ' + account);
+  await button.click();
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await page.waitForURL(origin + '/');
+  await page.getByRole('button', { name: 'Connect', exact: true }).waitFor();
+  await page.reload();
+  assert.equal(await page.evaluate(() => sessionStorage.revoked), '1');
+  await choose(2);
+  assert.equal(await button.getAttribute('aria-label'), 'Manage wallet 0x' + '22'.repeat(20));
+});
+regression('read-only Safe controls remain disabled', async (page) => {
+  await page.addInitScript(() => (window.readOnly = true));
+  const app = await openSafe(page);
+  await app.getByText('Safe (read only)').waitFor();
+  await app.getByLabel('Select token #2', { exact: true }).check();
+  assert.ok(await refresh(app).isDisabled());
+  assert.ok(await app.getByRole('button', { name: 'Withdraw', exact: true }).isDisabled());
+  assert.equal(await page.evaluate(() => window.submissions || 0), 0);
+});
+regression('wrong chain during injected simulation prevents submission', async (page) => {
+  await openWallet(page);
+  await page.route(endpoint, async (route) => {
+    if (readName(route.request()) === 'refreshLatestWithdrawalTimestamp')
+      await page.evaluate(() => window.changeChain('0x5'));
+    return route.fallback();
+  });
+  await refresh(page).click();
+  await page.getByText('Wrong network!', { exact: true }).waitFor();
+  await page.evaluate(() => window.changeChain('0x1'));
+  await refresh(page).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.requests), undefined);
+});
+regression('ambiguous provider response after submission must preserve the guard', async (page) => {
+  await openWallet(page);
+  await page.evaluate(() => (window.providerError = true));
+  await refresh(page).click();
+  await page.getByText(/Check your wallet history/).waitFor();
+  await page.reload();
+  await page.getByText(/Check your wallet history/).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+  assert.equal(await refresh(page).count(), 0);
+});
+regression('rejected injected request allows a retry', async (page) => {
+  await openWallet(page);
+  await page.evaluate(() => (window.rejectSend = true));
+  await refresh(page).click();
+  await page.getByText(/Not confirmed/).waitFor();
+  assert.ok(await refresh(page).isEnabled());
+  await page.reload();
+  await refresh(page).waitFor();
+});
+regression('withdrawal interrupted before hash remains protected after reload', async (page) => {
+  await openWallet(page);
+  await page.evaluate(() => (window.waiting = true));
+  const select = page.getByLabel('Select token #2', { exact: true });
+  const withdraw = page.getByRole('button', { name: 'Withdraw', exact: true });
+  await select.check();
+  await withdraw.click();
+  await page.getByRole('button', { name: 'Yes', exact: true }).click();
+  await page.waitForFunction(() => window.release !== undefined);
+  await page.reload();
+  await page.getByText('total balance', { exact: true }).waitFor();
+  await select.check();
+  assert.equal(await withdraw.isEnabled(), false, 'withdrawal must stay locked before receipt of its hash');
+  await page.getByRole('button', { name: 'Review interrupted withdrawal' }).click();
+  await page.getByText(/Withdrawal for tokens #2/).waitFor();
+  await page.getByText(/Check your wallet history/).waitFor();
+  await page.getByRole('button', { name: 'I verified successful execution' }).click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+});
+
+regression('a missing selected provider does not restore another authorized wallet', async (page) => {
+  await announceProviders(page);
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Provider 1', exact: true }).click();
+  await page.getByRole('link', { name: 'Wallet', exact: true }).waitFor();
+  await page.evaluate(() => (sessionStorage.absent = '1'));
+  await page.reload();
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('link', { name: 'Wallet', exact: true }).click();
+  await page.getByRole('button', { name: 'Manage wallet 0x' + '22'.repeat(20) }).waitFor();
+});
+
+regression(
+  'disconnect and reconnect preserve an unresolved request for the original account',
+  async (page) => {
+    await openWallet(page);
+    await page.evaluate(() => (window.invalidHash = true));
+    await refresh(page).click();
+    await page.getByText(/Check your wallet history/).waitFor();
+    await page.getByRole('button', { name: /Manage wallet/ }).click();
+    await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await page.waitForURL(origin + '/');
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await page.getByText(/Check your wallet history/).waitFor();
+    assert.equal(await refresh(page).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+  },
+);
+
+regression('a failed simulation leaves no pending request', async (page) => {
+  await openWallet(page);
+  const fail = (r) =>
+    readName(r.request()) === 'refreshLatestWithdrawalTimestamp' ? failRead(r) : r.fallback();
+  await page.route(endpoint, fail);
+  await refresh(page).click();
+  await page.getByText(/Not confirmed/).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.requests), undefined);
+  await page.unroute(endpoint, fail);
+  await page.reload();
+  await refresh(page).waitFor();
+  assert.ok(await refresh(page).isEnabled());
 });

@@ -40,7 +40,7 @@ function usePolling<T>(read: () => Promise<T> | undefined, revision: number) {
   };
 }
 function useCollection() {
-  const { address, safe, wrongChain, safeUnavailable } = useWallet();
+  const { address, safe, wrongChain, safeUnavailable, connector } = useWallet();
   const account = wrongChain ? undefined : address;
   const [revision, reload] = useState(0);
   const [selected, setSelected] = useState<number[]>([]);
@@ -63,7 +63,13 @@ function useCollection() {
     tracking,
     reconcile,
     unresolvedAction,
-  } = useTransaction(account, safe, wallet.current ? wallet.state?.latest : undefined, onConfirmed);
+  } = useTransaction(
+    account,
+    safe,
+    wallet.current ? wallet.state?.latest : undefined,
+    onConfirmed,
+    connector,
+  );
   const tokens = useMemo(
     () =>
       account
@@ -144,6 +150,7 @@ const Context = createContext<ReturnType<typeof useCollection> | null>(null);
 export const useCollectionContext = () => useContext(Context)!;
 
 export function TransactionStatus({ onResolved }: { onResolved?: () => void } = {}) {
+  const { safe } = useWallet();
   const { tracking, reconcile, safeUnavailable, unresolvedAction, userWallet } = useCollectionContext();
   if (reconcile && unresolvedAction)
     return (
@@ -152,11 +159,12 @@ export function TransactionStatus({ onResolved }: { onResolved?: () => void } = 
           {unresolvedAction.kind === 'refresh'
             ? 'Inactivity refresh'
             : 'Withdrawal for tokens ' + unresolvedAction.ids.map((id) => '#' + id).join(', ')}{' '}
-          · Safe {userWallet.address}
+          · {safe ? 'Safe' : 'Wallet'} {userWallet.address}
         </p>
         <p role="alert">
-          Check Safe history and the transaction queue. If the proposal is pending, wait. Do not send it
-          again.
+          {safe
+            ? 'Check Safe history and the transaction queue. If the proposal is pending, wait. Do not send it again.'
+            : 'Check your wallet history and Etherscan on Ethereum Mainnet. If a request or transaction is pending, wait. Do not send it again.'}
         </p>
         <button
           className="button min-h-12 !h-auto"
@@ -166,7 +174,9 @@ export function TransactionStatus({ onResolved }: { onResolved?: () => void } = 
             onResolved?.();
           }}
         >
-          I verified no execution or pending proposal
+          {safe
+            ? 'I verified no execution or pending proposal'
+            : 'I verified no successful or pending transaction'}
         </button>
         <button
           className="button min-h-12 !h-auto"

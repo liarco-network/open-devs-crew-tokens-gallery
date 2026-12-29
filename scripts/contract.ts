@@ -1,5 +1,6 @@
 import {
   walletActions,
+  isHash,
   createPublicClient,
   encodeFunctionData,
   http,
@@ -8,7 +9,7 @@ import {
   type Hash,
 } from 'viem';
 import { mainnet } from 'viem/chains';
-import { getConnectorClient, getConnection } from '@wagmi/core';
+import { getConnectorClient, getConnections, type Connector } from '@wagmi/core';
 import { config, rpc } from './Wallet';
 import raw from '../assets/contractAbi.json';
 import type { TokenData } from './utils/Aux';
@@ -41,7 +42,8 @@ export async function submit(
   account: Address,
   safe: SafeSession | undefined,
   signal: AbortSignal,
-  beforeProposal: () => void,
+  beforeSend: () => void,
+  connector?: Connector,
 ) {
   const data =
     action.kind === 'withdraw'
@@ -52,20 +54,24 @@ export async function submit(
         })
       : encodeFunctionData({ abi, functionName: 'refreshLatestWithdrawalTimestamp' });
   signal.throwIfAborted();
-  if (safe) return { proposal: await safe.propose(address, data, signal, beforeProposal) } as const;
-  const wallet = (await getConnectorClient(config, { chainId: 1, account })).extend(walletActions);
+  if (safe) return { proposal: await safe.propose(address, data, signal, beforeSend) } as const;
+  if (!connector) throw new Error('Missing wallet');
+  const wallet = (await getConnectorClient(config, { connector, chainId: 1, account })).extend(walletActions);
   const tx = { account, to: address, data, value: 0n };
   const simulation = await client.call(tx);
   if (simulation.data && simulation.data !== '0x') throw new Error('Unexpected simulation response');
-  const current = getConnection(config);
+  const current = getConnections(config).find((item) => item.connector.uid === connector.uid);
   if (
-    current.address?.toLowerCase() !== account.toLowerCase() ||
+    current?.accounts[0]?.toLowerCase() !== account.toLowerCase() ||
     current.chainId !== 1 ||
     (await wallet.request({ method: 'eth_chainId' }).then(Number)) !== 1
   )
     throw new Error('Wallet changed');
   signal.throwIfAborted();
-  return { hash: await wallet.sendTransaction({ ...tx, chain: mainnet }) } as const;
+  beforeSend();
+  const hash = await wallet.sendTransaction({ ...tx, chain: mainnet });
+  if (!isHash(hash)) throw new Error('Missing transaction hash');
+  return { hash } as const;
 }
 
 export async function confirm(hash: Hash, signal: AbortSignal) {

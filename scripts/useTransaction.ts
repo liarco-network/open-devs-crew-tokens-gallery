@@ -1,7 +1,8 @@
 import { useRef, useEffect, useState, useSyncExternalStore } from 'react';
-import { isHash, type Address, type Hash } from 'viem';
+import { BaseError, UserRejectedRequestError, isHash, type Address, type Hash } from 'viem';
 import { toast } from 'react-toastify';
 import { submit, confirm, type Action } from './contract';
+import type { Connector } from '@wagmi/core';
 import type { SafeSession } from './safe';
 
 type Operation = { action: Action; previous: string } & (
@@ -15,11 +16,13 @@ function restore(key: string): Operation | undefined {
     if (!op?.action || typeof op.previous !== 'string' || !/^\d+$/.test(op.previous)) return;
     const safeKey = key.startsWith('gallery:1:safe:');
     const validHash = typeof op.id === 'string' && isHash(op.id);
-    if (op.phase === 'unresolved') {
-      if (!safeKey) return;
-    } else if (op.phase === 'sync') {
-      if (op.action.kind !== 'refresh' || (!validHash && !(safeKey && op.id === undefined))) return;
-    } else if (!validHash || !(op.phase === 'receipt' || (safeKey && op.phase === 'proposal'))) return;
+    if (op.phase === 'sync') {
+      if (op.action.kind !== 'refresh' || (!validHash && op.id !== undefined)) return;
+    } else if (
+      op.phase !== 'unresolved' &&
+      (!validHash || !(op.phase === 'receipt' || (safeKey && op.phase === 'proposal')))
+    )
+      return;
     if (
       op.action.kind === 'refresh' ||
       (op.action.kind === 'withdraw' &&
@@ -69,8 +72,8 @@ function storeFor(key: string) {
 
 const messages = {
   signing: 'Check your wallet…',
-  requesting: 'Check your Safe…',
-  unresolved: 'Safe proposal status unknown',
+  requesting: 'Check your wallet…',
+  unresolved: 'Wallet transaction status unknown',
   proposal: 'Safe proposal submitted. Waiting for execution…',
   receipt: 'Submitted. Waiting for confirmation…',
   sync: 'Confirmed. Updating wallet data…',
@@ -80,6 +83,7 @@ export function useTransaction(
   safe: SafeSession | undefined,
   latest: bigint | undefined,
   onConfirmed: (action: Action) => void,
+  connector?: Connector,
 ) {
   const store = storeFor('gallery:1:' + (safe ? 'safe' : 'wallet') + ':' + (account ?? ''));
   const op = useSyncExternalStore(store.subscribe, store.get);
@@ -107,16 +111,28 @@ export function useTransaction(
     setConfirmed(undefined);
     const { signal } = session.current!;
     try {
-      const result = await submit(action, account, safe, signal, () => {
-        store.set({ ...signing, phase: 'requesting' });
-      });
+      const result = await submit(
+        action,
+        account,
+        safe,
+        signal,
+        () => {
+          store.set({ ...signing, phase: 'requesting' });
+        },
+        connector,
+      );
       store.set(
         result.proposal
           ? { ...signing, phase: 'proposal', id: result.proposal }
           : { ...signing, phase: 'receipt', id: result.hash },
       );
-    } catch {
-      if (store.get()?.phase === 'requesting') store.set({ ...signing, phase: 'unresolved' });
+    } catch (error) {
+      // Only a definite provider rejection rules out a send once dispatch has started.
+      const rejected =
+        !safe &&
+        error instanceof BaseError &&
+        error.walk((cause) => cause instanceof UserRejectedRequestError);
+      if (store.get()?.phase === 'requesting' && !rejected) store.set({ ...signing, phase: 'unresolved' });
       else if (signal.aborted) store.set();
       else failed(action);
     }
@@ -190,7 +206,14 @@ export function useTransaction(
             } else store.set();
           }
         : undefined,
-    progress: op ? messages[op.phase] : '',
+    progress:
+      safe && op?.phase === 'requesting'
+        ? 'Check your Safe…'
+        : safe && op?.phase === 'unresolved'
+          ? 'Safe proposal status unknown'
+          : op
+            ? messages[op.phase]
+            : '',
     withdrawing: op?.action.kind === 'withdraw',
     syncing: op?.phase === 'sync',
     tracking:
