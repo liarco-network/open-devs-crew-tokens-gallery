@@ -216,7 +216,7 @@ async function inject(page) {
     };
   }, account);
 }
-async function openSafe(page) {
+async function openSafe(page, path = '/wallet') {
   await page.route('https://gallery.example/**', async (route) => {
     const url = new URL(route.request().url());
     const response = await fetch(origin + url.pathname + url.search, { redirect: 'error' });
@@ -247,14 +247,14 @@ async function openSafe(page) {
         return
       }
       const data={
-        getSafeInfo:{chainId:1,safeAddress,isReadOnly:!!window.readOnly,threshold:2},
+        getSafeInfo:{chainId:window.safeChain ?? 1,safeAddress,isReadOnly:!!window.readOnly,threshold:2},
         rpcCall:'0x',sendTransactions:{safeTxHash},
         getTxBySafeTxHash:{safeAddress,txStatus:window.statusOverride || (window.executed?'SUCCESS':'AWAITING_CONFIRMATIONS'),
           detailedExecutionInfo:{safeTxHash},txHash:'0x'+'aa'.repeat(32)}
       }[method]
       source.postMessage({id,version:'1.0.0',success:true,data},origin)
     })
-    </script><iframe style="width:370px;height:810px" src="https://gallery.example/wallet"></iframe>`,
+    </script><iframe style="width:370px;height:810px" src="https://gallery.example${path}"></iframe>`,
     }),
   );
   await page.goto('https://app.safe.global/');
@@ -993,3 +993,73 @@ regression(
   },
   { history: true },
 );
+
+const safeNotice = (app) => app.getByRole('status').filter({ hasText: /connect a wallet that can propose/i });
+
+regression('Safe iframe stays white on a dark host on both routes', async (page) => {
+  const app = await openSafe(page, '/');
+  await page.evaluate(() => (document.body.style.backgroundColor = 'black'));
+  const checkBackground = async () => {
+    const background = await app.locator('html').evaluate((html) => getComputedStyle(html).backgroundColor);
+    assert.equal(background, 'rgb(255, 255, 255)');
+  };
+  await app.getByRole('button', { name: 'View token #2', exact: true }).waitFor();
+  await checkBackground();
+  await app.getByRole('link', { name: 'Wallet', exact: true }).click();
+  await refresh(app).waitFor();
+  await checkBackground();
+  assert.equal(await safeNotice(app).count(), 0);
+  assert.ok(await refresh(app).isEnabled());
+});
+
+regression('Safe guidance follows proposal rights without submitting anything', async (page) => {
+  await page.addInitScript(() => (window.readOnly = true));
+  const app = await openSafe(page, '/');
+  const notice = safeNotice(app);
+  await notice.waitFor();
+  await refresh(app).waitFor();
+  assert.ok(await refresh(app).isDisabled());
+  assert.equal(await app.getByText(/click the button below/i).count(), 0);
+  assert.equal(await app.getByText('refreshLatestWithdrawalTimestamp()').count(), 0);
+  await app.getByRole('link', { name: 'Wallet', exact: true }).click();
+  await app.getByText('Safe (read only)').waitFor();
+  await notice.waitFor();
+  await refresh(app).waitFor();
+  assert.equal(await app.getByText(/click the button below/i).count(), 0);
+  const select = app.getByLabel('Select token #2', { exact: true });
+  const withdraw = app.getByRole('button', { name: 'Withdraw', exact: true });
+  await select.check();
+  assert.ok(await withdraw.isDisabled());
+  await page.evaluate(() => (window.readOnly = false));
+  await page.clock.fastForward(4500);
+  await app.getByText(/Safe 0x/).waitFor();
+  await select.check();
+  assert.equal(await notice.count(), 0);
+  assert.ok(await refresh(app).isEnabled());
+  assert.ok(await withdraw.isEnabled());
+  await page.evaluate(() => (window.readOnly = true));
+  await page.clock.fastForward(4500);
+  await notice.waitFor();
+  await select.check();
+  assert.ok(await refresh(app).isDisabled());
+  assert.ok(await withdraw.isDisabled());
+  assert.equal(await page.evaluate(() => window.submissions || 0), 0);
+});
+
+regression('Safe guidance yields to network and connection warnings', async (page) => {
+  await page.addInitScript(() => (window.readOnly = true));
+  const app = await openSafe(page);
+  await safeNotice(app).waitFor();
+  await page.evaluate(() => (window.infoError = true));
+  await page.clock.fastForward(4500);
+  await app.getByText(/Safe connection interrupted/).waitFor();
+  assert.equal(await safeNotice(app).count(), 0);
+  await page.evaluate(() => {
+    window.infoError = false;
+    window.safeChain = 5;
+  });
+  await page.clock.fastForward(4500);
+  await app.getByText('Switch Safe to Ethereum').waitFor();
+  assert.equal(await safeNotice(app).count(), 0);
+  assert.equal(await page.evaluate(() => window.submissions || 0), 0);
+});

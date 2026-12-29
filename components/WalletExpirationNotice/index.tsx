@@ -1,12 +1,14 @@
 import styles from './WalletExpirationNotice.module.scss';
 
 import moment from 'moment';
+import { useWallet } from '../../scripts/Wallet';
 import { useCollectionContext } from '../../scripts/CollectionContext';
 import { getSafeLatestActivityTimestamp, parseDate } from '../../scripts/utils/Aux';
 
 const WALLET_EXPIRATION_SAFETY_WINDOW = 60 * 86400;
 
 const WalletExpirationNotice = () => {
+  const { safe } = useWallet();
   const { userWallet, addressInactivityTimeFrame, refresh, canWrite, progress, withdrawData } =
     useCollectionContext();
   if (
@@ -46,21 +48,22 @@ const WalletExpirationNotice = () => {
         Based on the available on-chain data, your wallet will become inactive on{' '}
         <strong>{parseDate(expirationTimestamp)}</strong> ({moment(expirationTimestamp * 1000).fromNow()}). We
         recommend taking action before this date to avoid any potential losses.
-        {!isWalletPage ? (
-          <>
-            {' '}
-            Your <a href="/wallet">wallet page</a> offers a convenient UI to do so, or you can click the
-            button below to refresh the inactivity period.
-          </>
-        ) : (
-          <> You can click the button below to refresh the inactivity period.</>
-        )}
+        {!safe?.readOnly &&
+          (isWalletPage ? (
+            <> You can click the button below to refresh the inactivity period.</>
+          ) : (
+            <>
+              {' '}
+              Your <a href="/wallet">wallet page</a> offers a convenient UI to do so, or you can click the
+              button below to refresh the inactivity period.
+            </>
+          ))}
       </p>
       <button className={styles.button} onClick={refresh} disabled={!canWrite}>
         {withdrawData.withdrawLoading ? 'Refresh inactivity period' : progress || 'Refresh inactivity period'}
       </button>
 
-      {!isWalletPage ? (
+      {!isWalletPage && !safe?.readOnly ? (
         <>
           <p>
             If you prefer using <strong>Etherscan</strong> you can call{' '}

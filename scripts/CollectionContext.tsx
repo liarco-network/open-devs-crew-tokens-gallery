@@ -207,10 +207,16 @@ export function TransactionStatus({ onResolved }: { onResolved?: () => void } = 
 }
 function Session({ children }: { children: ReactNode }) {
   const value = useCollection();
+  const { safe, wrongChain } = useWallet();
   return (
     <Context.Provider value={value}>
       {value.safeUnavailable && (
         <p role="status">Safe connection interrupted. Retrying… Actions are paused.</p>
+      )}
+      {safe?.readOnly && !wrongChain && !value.safeUnavailable && (
+        <p role="status" className="safe-read-only">
+          Read-only access. In Safe, connect a wallet that can propose transactions for this account.
+        </p>
       )}
       {value.failed && <p role="alert">Cannot refresh Ethereum data. Retrying…</p>}
       {(value.walletFailed || value.syncing) && (
