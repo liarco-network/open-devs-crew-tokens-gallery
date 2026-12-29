@@ -262,10 +262,12 @@ async function openSafe(page) {
   return app;
 }
 
-function regression(name, check) {
+function regression(name, check, { history = false } = {}) {
   if (legacy) return;
   test(name, async (t) => {
     const browser = await chromium.launch({
+      // A fresh history load would bypass the restore path under test.
+      ignoreDefaultArgs: history ? ['--disable-back-forward-cache'] : [],
       executablePath: process.env.CHROMIUM || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     });
     t.after(() => browser.close());
@@ -893,3 +895,101 @@ regression('a failed simulation leaves no pending request', async (page) => {
   await refresh(page).waitFor();
   assert.ok(await refresh(page).isEnabled());
 });
+
+async function openCachedWallet(page) {
+  await page.addInitScript(() => {
+    window.addEventListener('pageshow', (event) => (window.restored = event.persisted));
+  });
+  await openWallet(page);
+}
+
+async function restorePage(page, direction) {
+  await page[direction]({ waitUntil: 'commit' });
+  await page.waitForFunction(() => window.restored === true);
+}
+
+regression(
+  'BFCache Back blocks a second refresh and Forward respects reconciliation',
+  async (page) => {
+    await openCachedWallet(page);
+    await page.evaluate(() => (window.waiting = true));
+    await refresh(page).click();
+    await page.waitForFunction(() => !!window.release);
+    await restorePage(page, 'goBack');
+    await page.getByText('Wallet Expiration Notice').waitFor();
+    assert.equal(await refresh(page).count(), 0);
+    await page.getByText(/Check your wallet history/).waitFor();
+    await page.getByRole('button', { name: 'I verified no successful or pending transaction' }).click();
+    await refresh(page).waitFor();
+    await restorePage(page, 'goForward');
+    await refresh(page).waitFor();
+    await page.evaluate(() => window.release());
+    await page.waitForFunction(() => !Object.keys(sessionStorage).some((key) => key.startsWith('gallery:1:')));
+    assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+    assert.ok(await refresh(page).isEnabled());
+  },
+  { history: true },
+);
+
+regression(
+  'BFCache Back keeps a disconnected wallet signed out even when accounts remain available',
+  async (page) => {
+    await openCachedWallet(page);
+    await page.getByRole('button', { name: /Manage wallet/ }).click();
+    await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await page.waitForURL(origin + '/');
+    const connect = page.getByRole('button', { name: 'Connect', exact: true });
+    await connect.waitFor();
+    await restorePage(page, 'goBack');
+    await page.getByRole('button', { name: 'View token #2', exact: true }).waitFor();
+    await connect.waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Wallet', exact: true }).count(), 0);
+    assert.equal(await refresh(page).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.requests), undefined);
+    await connect.click();
+    await refresh(page).waitFor();
+    await page.reload();
+    await refresh(page).waitFor();
+  },
+  { history: true },
+);
+
+regression(
+  'BFCache Back retains the confirmed refresh lock until wallet data catches up',
+  async (page) => {
+    await openCachedWallet(page);
+    await refresh(page).click();
+    await page.getByText(/reset successfully/).waitFor();
+    await restorePage(page, 'goBack');
+    const updating = page.getByRole('button', { name: /Confirmed. Updating wallet data/ });
+    await updating.waitFor();
+    assert.ok(await updating.isDisabled());
+    assert.equal(await refresh(page).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+  },
+  { history: true },
+);
+
+regression(
+  'BFCache Forward preserves an in-memory lock when pending data could not be saved',
+  async (page) => {
+    await openCachedWallet(page);
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key.startsWith('gallery:1:')) throw new DOMException('Full', 'QuotaExceededError');
+        set.call(this, key, value);
+      };
+      window.waiting = true;
+    });
+    await refresh(page).click();
+    await page.waitForFunction(() => !!window.release);
+    await restorePage(page, 'goBack');
+    await page.getByRole('link', { name: 'Wallet', exact: true }).waitFor();
+    await restorePage(page, 'goForward');
+    await page.getByText(/Check your wallet history/).waitFor();
+    assert.equal(await refresh(page).count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.requests), '1');
+  },
+  { history: true },
+);

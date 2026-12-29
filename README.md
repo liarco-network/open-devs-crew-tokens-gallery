@@ -75,6 +75,9 @@ response, check the wallet history and Etherscan for that account and
 action. Wait while any request or transaction is pending. The recovery
 buttons record the outcome you verified and never submit a transaction.
 Reload recovery requires writable session storage and does not span tabs.
+When Back or Forward restores a cached page, the Gallery checks the selected
+wallet again and reads the tab’s latest pending operation before enabling actions.
+If a request could not be saved, only the original document retains its lock.
 
 A temporary Safe identity error pauses writes without navigating away. If a
 reload interrupts a Safe request before its ID arrives, check the matching

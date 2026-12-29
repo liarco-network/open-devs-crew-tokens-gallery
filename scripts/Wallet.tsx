@@ -124,7 +124,18 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     async function restore() {
       const id = await config.storage?.getItem('recentConnectorId');
       const connector = getConnectors(config).find((item) => item.id === id);
-      if (!connector) return;
+      if (!connector) {
+        // A restored document can still have a live wagmi connection after a disconnect elsewhere.
+        // Forget that local cache without revoking permissions on the provider.
+        if (getConnections(config).length)
+          config.setState((state) => ({
+            ...state,
+            connections: new Map(),
+            current: null,
+            status: 'disconnected',
+          }));
+        return;
+      }
       const restored = await reconnect(config, { connectors: [connector] });
       if (restored.length) setSelected(connector);
     }

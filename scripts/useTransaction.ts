@@ -10,7 +10,7 @@ type Operation = { action: Action; previous: string } & (
   | { phase: 'proposal' | 'receipt'; id: Hash }
   | { phase: 'sync'; id?: Hash }
 );
-function restore(key: string): Operation | undefined {
+function restore(key: string, fallback?: Operation): Operation | undefined {
   try {
     const op = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (!op?.action || typeof op.previous !== 'string' || !/^\d+$/.test(op.previous)) return;
@@ -32,13 +32,19 @@ function restore(key: string): Operation | undefined {
     )
       return op;
   } catch {
-    /* Storage is optional. */
+    return fallback;
   }
 }
 
-// Keep late wallet responses tied to the originating account even after navigation.
-function createStore(key: string) {
-  let current = restore(key);
+// A suspended document can no longer rely on receiving the provider's response.
+function snapshot(op?: Operation): Operation | undefined {
+  if (op?.phase === 'signing') return;
+  return op?.phase === 'requesting' ? { ...op, phase: 'unresolved' } : op;
+}
+
+function createStore(key: string, previous?: Operation, memoryOnly = false) {
+  let current = restore(key, previous) ?? (memoryOnly ? previous : undefined);
+  let retired = false;
   const listeners = new Set<() => void>();
   return {
     get: () => current,
@@ -48,26 +54,43 @@ function createStore(key: string) {
         listeners.delete(listener);
       };
     },
+    retire() {
+      retired = true;
+    },
+    get retired() {
+      return retired;
+    },
+    resume() {
+      return createStore(key, snapshot(current), memoryOnly);
+    },
     set(op?: Operation) {
+      // A late provider response must not overwrite a newer document's reconciliation.
+      if (retired) return;
       current = op;
       try {
         if (!op) sessionStorage.removeItem(key);
         else if (op.phase !== 'signing') {
-          // A new document cannot receive the former document's outstanding SDK response.
-          const saved = op.phase === 'requesting' ? { ...op, phase: 'unresolved' } : op;
-          sessionStorage.setItem(key, JSON.stringify(saved));
+          sessionStorage.setItem(key, JSON.stringify(snapshot(op)));
         }
+        memoryOnly = false;
       } catch {
-        /* Keep the in-memory lock in private mode. */
+        memoryOnly = true;
       }
       listeners.forEach((fn) => fn());
     },
   };
 }
 const stores = new Map<string, ReturnType<typeof createStore>>();
+export function suspendTransactions() {
+  for (const store of stores.values()) store.retire();
+}
+
 function storeFor(key: string) {
-  if (!stores.has(key)) stores.set(key, createStore(key));
-  return stores.get(key)!;
+  const store = stores.get(key);
+  if (store && !store.retired) return store;
+  const next = store ? store.resume() : createStore(key);
+  stores.set(key, next);
+  return next;
 }
 
 const messages = {
