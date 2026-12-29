@@ -1,5 +1,5 @@
 .withdrawPopup {
-  @apply absolute;
+  @apply fixed overflow-y-auto;
   @apply flex items-center justify-center;
   @apply top-0;
   @apply left-0;
@@ -8,7 +8,7 @@
   @apply bg-slate-900/50;
 
   .popup {
-    @apply absolute;
+    @apply relative m-auto;
     @apply flex flex-col gap-4;
     @apply p-8;
     @apply max-w-sm;

@@ -1,0 +1,5 @@
+{
+  "name": "Open Devs Crew Token Gallery",
+  "description": "Browse the collection and manage your Open Devs Crew tokens.",
+  "icons": [{ "src": "/assets/images/icon.png", "type": "image/png", "sizes": "any" }]
+}
