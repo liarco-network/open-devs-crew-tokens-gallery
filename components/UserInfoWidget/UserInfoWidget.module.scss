@@ -24,3 +24,7 @@
 .withdrawButton {
   @apply w-full;
 }
+
+@media (max-width: 360px) {
+  .widgetData h2 { font-size: 1rem; }
+}

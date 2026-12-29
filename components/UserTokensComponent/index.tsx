@@ -1,9 +1,8 @@
 import styles from './UserTokensComponent.module.scss';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useTokenDetails } from '../../scripts/useTokenDetails';
 
 import { useCollectionContext } from '../../scripts/CollectionContext';
-import { TokenData } from '../../scripts/utils/Aux';
 import UserTokenElement from './UserTokenElement';
 import TokenPopupCard from '../TokenPopupCard';
 
@@ -12,101 +11,57 @@ interface Props {
 }
 
 const UserTokensComponent = ({ queryParam }: Props) => {
-  const [ queriedTokens, setQueriedTokens ] = useState<TokenData[]>();
-  const [ popupTokenData, setPopupTokenData ] = useState<TokenData>();
-  const [ isAllSelected, setIsAllSelected ] = useState<boolean>(false);
-  const [ hiddenSelectedTokens, setHiddenSelectedTokens ] = useState<boolean>();
+  const { userWallet, setAllSelectedTokens } = useCollectionContext();
+  const details = useTokenDetails(userWallet.tokensData);
 
-  const queriedIds = useMemo(() => {
-    if (queriedTokens) {
-      return queriedTokens.map(value => value.tokenId.toNumber());
-    }
-  },[queriedTokens]);
-
-  const {
-    userWallet,
-    setAllSelectedTokens,
-  } = useCollectionContext();
-
-  useEffect(() => {
-    if (userWallet.tokensData) {
-      setQueriedTokens(userWallet.tokensData.filter((token) => {
-        if (queryParam.length === 0 || token.tokenId.toString().includes(queryParam)) {
-          return token;
-        }
-      }));
-
-      return;
-    }
-
-    setQueriedTokens(undefined);
-  }, [userWallet.tokensData, queryParam]);
-
-  useEffect(() => {
-    if (userWallet.tokensData) {
-      const selectedTokens = userWallet.tokensData.filter((token) => !token.tokenBalance.eq(0));
-
-      if (selectedTokens.length === 0) {
-        setIsAllSelected(false);
-        return;
-      }
-
-      setIsAllSelected(userWallet.selectedTokens.length === selectedTokens.length);
-    }
-  }, [userWallet.selectedTokens]);
-
-  useEffect(() => {
-    if(queriedIds && userWallet.selectedTokens.length !== 0) {
-      const isSelectedVisible = userWallet.selectedTokens.every(val => {
-        if (!queriedIds.includes(val)) {
-          return false;
-        }
-
-        return true;
-      });
-
-      setHiddenSelectedTokens(!isSelectedVisible);
-    }
-  }, [userWallet.selectedTokens, queriedTokens]);
+  const queriedTokens = userWallet.tokensData?.filter((t) => t.tokenId.toString().includes(queryParam));
+  const visible = new Set(queriedTokens?.map((t) => Number(t.tokenId)));
+  const hiddenSelectedTokens = userWallet.selectedTokens.some((id) => !visible.has(id));
+  const payable = userWallet.tokensData?.filter((t) => t.tokenBalance > 0n).length ?? 0;
+  const isAllSelected = payable > 0 && userWallet.selectedTokens.length === payable;
 
   return (
     <>
-    {queriedTokens &&
-      <>
-        {hiddenSelectedTokens &&
-          <span className={styles.filtersNotification}>Some selected tokens are hidden by your search filters!</span>
-        }
-        <div className={styles.tokenListHeader}>
-          <input
-            className={styles.selectAll}
-            type="checkbox"
-            checked={isAllSelected}
-            onChange={(e) => setAllSelectedTokens(e.target.checked)}
-            disabled={userWallet.tokensData?.filter((token) => !token.tokenBalance.eq(0)).length === 0}
-            title={`${isAllSelected ? 'Deselect' : 'Select'} all`}
-          />
-          <span className={styles.hideable}>Open Dev</span>
-          <span>ID</span>
-          <span>Balance</span>
-          <span>Received</span>
-        </div>
-        <ul className={styles.userTokensList}>
-          {queriedTokens.map((token, key) => {
-            return <UserTokenElement key={key} token={token} popupCallback={() => setPopupTokenData(token)} />
-          })}
-
-        </ul>
-        {(queriedTokens.length === 0 && userWallet.tokensData?.length !== 0 )&&
-          <span className={styles.noTokenMatch}>No tokens match the search!</span>
-        }
-      </>}
-      {(popupTokenData !== undefined) &&
-        <TokenPopupCard
-          token={popupTokenData}
-          callback={() => setPopupTokenData(undefined)}
-        />
-      }
-    </>);
+      {queriedTokens && (
+        <>
+          {hiddenSelectedTokens && userWallet.selectedTokens.length > 0 && (
+            <span className={styles.filtersNotification}>
+              Some selected tokens are hidden by your search filters!
+            </span>
+          )}
+          <div className={styles.tokenListHeader}>
+            <input
+              className={styles.selectAll}
+              type="checkbox"
+              checked={isAllSelected}
+              onChange={(e) => setAllSelectedTokens(e.target.checked)}
+              disabled={!payable}
+              title={`${isAllSelected ? 'Deselect' : 'Select'} all`}
+            />
+            <span className={styles.hideable}>Open Dev</span>
+            <span>ID</span>
+            <span>Balance</span>
+            <span>Received</span>
+          </div>
+          <ul className={styles.userTokensList}>
+            {queriedTokens.map((token) => {
+              return (
+                <UserTokenElement
+                  key={token.tokenId.toString()}
+                  token={token}
+                  popupCallback={() => details.open(token.tokenId)}
+                />
+              );
+            })}
+          </ul>
+          {queriedTokens.length === 0 && userWallet.tokensData?.length !== 0 && (
+            <span className={styles.noTokenMatch}>No tokens match the search!</span>
+          )}
+        </>
+      )}
+      {details.token !== undefined && <TokenPopupCard token={details.token} callback={details.close} />}
+    </>
+  );
 };
 
 export default UserTokensComponent;

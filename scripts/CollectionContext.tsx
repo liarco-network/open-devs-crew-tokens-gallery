@@ -1,305 +1,241 @@
-import { BigNumber } from 'ethers';
-import React, { createContext, ReactNode, useContext, useEffect, useMemo, useState } from 'react';
-import { useContractRead, useAccount, usePrepareContractWrite, useContractWrite, useWaitForTransaction } from 'wagmi';
-import { Abi } from 'abitype';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useWallet } from './Wallet';
+import { publicSnapshot, walletSnapshot, type Action } from './contract';
+import { eligibleToken } from './utils/Aux';
+import { useMetadata } from './useMetadata';
+import { useTransaction } from './useTransaction';
 
-import moment from 'moment';
-import { toast } from 'react-toastify';
-
-import { TokenData } from './utils/Aux';
-
-interface Props {
-  children: ReactNode;
-}
-
-interface UserWalletData {
-  address?: string;
-  tokensData?: TokenData[];
-  selectedTokens: number[];
-  diamondHolderToken?: number;
-  latestWithdrawTimestamp?: BigNumber;
-}
-
-interface CollectionInterface {
-  userWallet: UserWalletData;
-  withdrawData: {
-    withdraw?: () => void;
-    reset: () => void;
-    withdrawLoading: boolean;
-    withdrawSuccess: boolean;
-    withdrawTransactionHash?: string;
-    withdrawError: Error | null;
-  }
-  refreshLatestWithdrawalTimestampData: {
-    refreshLatestWithdrawalTimestamp?: () => void;
-    reset: () => void;
-    refreshLatestWithdrawalTimestampLoading: boolean;
-    refreshLatestWithdrawalTimestampSuccess: boolean;
-    refreshLatestWithdrawalTimestampTransactionHash?: string;
-    refreshLatestWithdrawalTimestampError: Error | null;
-  }
-  handleSelectedToken: (tokenId: number) => void;
-  setAllSelectedTokens: (selectAll: boolean) => void;
-  addressInactivityTimeFrame: BigNumber;
-  totalSupply?: BigNumber;
-  tokensData?: TokenData[];
-  traitsData?: TraitData[];
-  tokensTraitData?: TokenTraitData;
-  diamondHandsTimeFrame?: number;
-}
-
-interface TraitData {
-  name: string;
-  values: string[];
-}
-
-interface TokenTraitData {
-  [key: string]: {
-    openRarity: {
-      rank: number;
-      score: number;
+function usePolling<T>(read: () => Promise<T> | undefined, revision: number) {
+  const [result, setResult] = useState<{ state: T | undefined; revision: number }>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
+      try {
+        const next = await read();
+        if (!stopped) {
+          setResult({ state: next, revision });
+          setFailed(false);
+        }
+      } catch {
+        if (!stopped) setFailed(true);
+      } finally {
+        if (!stopped) timer = setTimeout(update, 12000);
+      }
+    }
+    void update();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
     };
-    traits: number[];
-  }
-}
+  }, [read, revision, attempt]);
 
-interface TokenGeneralData {
-  traitsData: TraitData[];
-  tokensData: TokenTraitData;
-}
-
-const CollectionContext = createContext({} as CollectionInterface);
-
-export function useCollectionContext() {
-  return useContext(CollectionContext);
-}
-
-export function CollectionProvider({ children }: Props) {
-  const [ traitsData, setTraitsData ] = useState<TraitData[]>();
-  const [ tokensTraitData, setTokensTraitData ] = useState<TokenTraitData>();
-  const [ selectedTokens, setSelectedTokens ] = useState<number[]>([]);
-
-  const { address: userWalletAddress } = useAccount();
-  const contractAbi = require('../assets/contractAbi.json') as Abi;
-  const contractAddress = '0x5BfBf78d81CD7d255dFA44d9f568375131361775';
-
-  const LOCAL_STORAGE_TOKEN_DATA_KEY = 'token_general_data';
-  const URL_TOKEN_TRAITS_CDN = 'https://cdn.opendevs.io/data/public/general.json';
-
-  const { data: totalSupply } = useContractRead({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'totalSupply',
-    watch: false,
-  }) as unknown as { data: BigNumber };
-
-  const { data: tokensData } = useContractRead({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'getTokensDataInRange',
-    args: [1, totalSupply],
-    watch: true,
-    enabled: Boolean(totalSupply),
-  }) as unknown as { data: TokenData[] };
-
-  const { data: userLatestWithdrawTimestamp } = useContractRead({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'getLatestWithdrawalTimestamp',
-    args: [userWalletAddress],
-    enabled: Boolean(userWalletAddress),
-    watch: true,
-  }) as unknown as { data: BigNumber };
-
-  const { data: addressInactivityTimeFrame } = useContractRead({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'ADDRESS_INACTIVITY_TIME_FRAME',
-  }) as unknown as { data: BigNumber };
-
-  const { data: diamondHandsTimeFrame } = useContractRead({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'DIAMOND_HANDS_HOLDER_TIME_FRAME',
-  }) as unknown as { data: BigNumber };
-
-  const userTokensData = useMemo(() => {
-    if (tokensData && userWalletAddress) {
-      return tokensData.filter((token) => {
-        if (token.ownerAddress === userWalletAddress) {
-          return token;
-        }
-      });
-    }
-
-    return undefined;
-  }, [tokensData, userWalletAddress]);
-
-  const fetchTokenData = async () => {
-    const tokenDataResponse = await fetch(URL_TOKEN_TRAITS_CDN)
-    .then((res) => res.json())
-    .catch((err) => {
-      console.log(err);
-
-      return {
-        tokensData: {},
-        traitsData: [],
-      };
-    });
-
-    localStorage.setItem(LOCAL_STORAGE_TOKEN_DATA_KEY, JSON.stringify(tokenDataResponse));
-
-    return tokenDataResponse;
-  }
-
-  const tokenTraitDataManager = async () => {
-    const previousLocalStorageTokenData = localStorage.getItem(LOCAL_STORAGE_TOKEN_DATA_KEY);
-
-    const localStorageTokenData =
-      (previousLocalStorageTokenData && previousLocalStorageTokenData.length === (totalSupply as BigNumber).toNumber())
-      ? JSON.parse(previousLocalStorageTokenData) as TokenGeneralData
-      : await fetchTokenData();
-
-    setTraitsData(localStorageTokenData!.traitsData);
-    setTokensTraitData(localStorageTokenData!.tokensData);
-  }
-
-  const handleSelectedToken = (tokenId: number) => {
-    const tokenIndex = selectedTokens.indexOf(tokenId);
-
-    setSelectedTokens(prev => {
-      const previous = [...prev];
-      if (tokenIndex !== -1) {
-        previous.splice(tokenIndex, 1);
-        return previous;
-      }
-
-      previous.push(tokenId);
-      return previous;
-    });
-  }
-
-  const setAllSelectedTokens = (selectAll: boolean) => {
-    if (userTokensData) {
-      if (selectAll) {
-        const selectedTokens = userTokensData.filter((token) => !token.tokenBalance.eq(0));
-
-        setSelectedTokens(selectedTokens.map((token) => token.tokenId.toNumber()));
-        return;
-      }
-
-      setSelectedTokens([]);
-    }
-  }
-
-  const getDiamondHolderToken = useMemo(() => {
-    if (userTokensData) {
-      const diamondHolderToken = {
-        tokenId: 0,
-        timestamp: moment().unix() - diamondHandsTimeFrame.toNumber(),
-      };
-
-      userTokensData.forEach((tokenData) => {
-        const tokenOwnershipStartTimestamp = tokenData.ownershipStartTimestamp.toNumber();
-
-        if(tokenOwnershipStartTimestamp < diamondHolderToken.timestamp) {
-          diamondHolderToken.tokenId = tokenData.tokenId.toNumber();
-          diamondHolderToken.timestamp = tokenOwnershipStartTimestamp;
-        }
-      });
-
-      return diamondHolderToken.tokenId !== 0 ? diamondHolderToken.tokenId : undefined;
-    }
-  },[userTokensData]);
-
-  const { config: withdrawConfig } = usePrepareContractWrite({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'withdraw',
-    args: [getDiamondHolderToken, selectedTokens],
-    enabled: Boolean(getDiamondHolderToken !== undefined && selectedTokens.length !== 0),
-  });
-  const {
-    data: withdrawTxData,
-    isSuccess: withdrawSuccess,
-    error: withdrawError,
-    isLoading: withdrawLoading,
-    write: withdrawWrite,
-    reset: withdrawReset,
-  } = useContractWrite(withdrawConfig);
-
-  const {
-    data: withdrawTransactionData,
-  } = useWaitForTransaction({ hash: withdrawTxData?.hash });
-
-  const { config: refreshLatestWithdrawalTimestampConfig } = usePrepareContractWrite({
-    address: contractAddress,
-    abi: contractAbi,
-    functionName: 'refreshLatestWithdrawalTimestamp',
-    args: [],
-  });
-  const {
-    data: refreshLatestWithdrawalTimestampTxData,
-    isSuccess: refreshLatestWithdrawalTimestampSuccess,
-    error: refreshLatestWithdrawalTimestampError,
-    isLoading: refreshLatestWithdrawalTimestampLoading,
-    write: refreshLatestWithdrawalTimestampWrite,
-    reset: refreshLatestWithdrawalTimestampReset,
-  } = useContractWrite(refreshLatestWithdrawalTimestampConfig);
-
-  const {
-    data: refreshLatestWithdrawalTimestampTransactionData,
-  } = useWaitForTransaction({ hash: refreshLatestWithdrawalTimestampTxData?.hash });
-
-  useEffect(() => {
-    if (tokensData) {
-      tokenTraitDataManager();
-    }
-  },[totalSupply, tokensData]);
-
-  useEffect(() => {
-    if (withdrawError) {
-      toast.error('There has been an error! Please try again!');
-    }
-  }, [withdrawError]);
-
-  const value: CollectionInterface = {
-    userWallet: {
-      address: userWalletAddress,
-      tokensData: userTokensData,
-      selectedTokens,
-      diamondHolderToken: getDiamondHolderToken,
-      latestWithdrawTimestamp: userLatestWithdrawTimestamp,
-    },
-    withdrawData: {
-      withdraw: () => withdrawWrite?.(),
-      reset: () => withdrawReset?.(),
-      withdrawLoading,
-      withdrawSuccess,
-      withdrawTransactionHash: withdrawTransactionData?.transactionHash,
-      withdrawError,
-    },
-    refreshLatestWithdrawalTimestampData: {
-      refreshLatestWithdrawalTimestamp: () => refreshLatestWithdrawalTimestampWrite?.(),
-      reset: () => refreshLatestWithdrawalTimestampReset?.(),
-      refreshLatestWithdrawalTimestampLoading,
-      refreshLatestWithdrawalTimestampSuccess,
-      refreshLatestWithdrawalTimestampTransactionHash: refreshLatestWithdrawalTimestampTransactionData?.transactionHash,
-      refreshLatestWithdrawalTimestampError,
-    },
-    handleSelectedToken,
-    setAllSelectedTokens,
-    addressInactivityTimeFrame,
-    totalSupply,
-    tokensData,
-    traitsData,
-    tokensTraitData,
-    diamondHandsTimeFrame: diamondHandsTimeFrame?.toNumber(),
+  return {
+    state: result?.state,
+    current: result?.revision === revision,
+    failed,
+    retry: () => retry((n) => n + 1),
   };
-
-  return (
-    <CollectionContext.Provider value={value}>
-      {children}
-    </CollectionContext.Provider>
+}
+function useCollection() {
+  const { address, safe, wrongChain, safeUnavailable, connector } = useWallet();
+  const account = wrongChain ? undefined : address;
+  const [revision, reload] = useState(0);
+  const [selected, setSelected] = useState<number[]>([]);
+  const { state, failed, current: publicCurrent } = usePolling(publicSnapshot, revision);
+  const readWallet = useCallback(() => (account ? walletSnapshot(account) : undefined), [account]);
+  const wallet = usePolling(readWallet, revision);
+  const { data: metadata, retryMetadata } = useMetadata(state?.total);
+  const onConfirmed = useCallback((action: Action) => {
+    if (action.kind === 'withdraw') setSelected((ids) => ids.filter((id) => !action.ids.includes(id)));
+    reload((n) => n + 1);
+  }, []);
+  const {
+    send,
+    progress,
+    error,
+    confirmed,
+    reset,
+    withdrawing,
+    syncing,
+    tracking,
+    reconcile,
+    unresolvedAction,
+  } = useTransaction(
+    account,
+    safe,
+    wallet.current ? wallet.state?.latest : undefined,
+    onConfirmed,
+    connector,
   );
+  const tokens = useMemo(
+    () =>
+      account
+        ? state?.tokens.filter((t) => t.ownerAddress.toLowerCase() === account.toLowerCase())
+        : undefined,
+    [account, state],
+  );
+  const eligible = useMemo(
+    () => new Set(tokens?.filter((t) => t.tokenBalance > 0n).map((t) => Number(t.tokenId))),
+    [tokens],
+  );
+  // Only successful snapshots replace tokens. A failed poll or search never prunes selection.
+  useEffect(() => {
+    if (tokens)
+      setSelected((ids) =>
+        ids.every((id) => eligible.has(id)) ? ids : ids.filter((id) => eligible.has(id)),
+      );
+  }, [tokens, eligible]);
+  const selectedTokens = selected.filter((id) => eligible.has(id));
+  const holder =
+    wallet.state && tokens ? eligibleToken(tokens, wallet.state.holding, Date.now() / 1000) : undefined;
+
+  const canWrite =
+    !!account &&
+    !!state &&
+    !!wallet.state &&
+    publicCurrent &&
+    wallet.current &&
+    !failed &&
+    !wallet.failed &&
+    !safeUnavailable &&
+    !safe?.readOnly &&
+    !progress;
+  return {
+    unresolvedAction,
+    reconcile,
+    safeUnavailable,
+    tracking,
+    syncing,
+    walletFailed: wallet.failed,
+    retryWallet: wallet.retry,
+    retryMetadata,
+    failed,
+    canWrite,
+    progress,
+    error,
+    userWallet: {
+      address: account,
+      tokensData: tokens,
+      selectedTokens,
+      diamondHolderToken: holder,
+      latestWithdrawTimestamp: wallet.state?.latest,
+    },
+    handleSelectedToken: (id: number) =>
+      setSelected((ids) => (ids.includes(id) ? ids.filter((n) => n !== id) : [...ids, id])),
+    setAllSelectedTokens: (all: boolean) => setSelected(all ? [...eligible] : []),
+    withdrawData: {
+      withdraw: () =>
+        canWrite &&
+        holder &&
+        selectedTokens.length &&
+        void send({ kind: 'withdraw', holder, ids: selectedTokens }),
+      reset,
+      withdrawLoading: withdrawing && !!progress,
+      withdrawSuccess: !!confirmed,
+      withdrawTransactionHash: confirmed,
+    },
+    refresh: () => canWrite && void send({ kind: 'refresh' }),
+    addressInactivityTimeFrame: wallet.state?.inactivity,
+    diamondHandsTimeFrame: wallet.state?.holding,
+    tokensData: state?.tokens,
+    traitsData: metadata?.traitsData,
+    tokensTraitData: metadata?.tokensData,
+  };
+}
+
+const Context = createContext<ReturnType<typeof useCollection> | null>(null);
+export const useCollectionContext = () => useContext(Context)!;
+
+export function TransactionStatus({ onResolved }: { onResolved?: () => void } = {}) {
+  const { safe } = useWallet();
+  const { tracking, reconcile, safeUnavailable, unresolvedAction, userWallet } = useCollectionContext();
+  if (reconcile && unresolvedAction)
+    return (
+      <div className="flex flex-col items-center gap-2 text-center p-2">
+        <p className="break-all">
+          {unresolvedAction.kind === 'refresh'
+            ? 'Inactivity refresh'
+            : 'Withdrawal for tokens ' + unresolvedAction.ids.map((id) => '#' + id).join(', ')}{' '}
+          · {safe ? 'Safe' : 'Wallet'} {userWallet.address}
+        </p>
+        <p role="alert">
+          {safe
+            ? 'Check Safe history and the transaction queue. If the proposal is pending, wait. Do not send it again.'
+            : 'Check your wallet history and Etherscan on Ethereum Mainnet. If a request or transaction is pending, wait. Do not send it again.'}
+        </p>
+        <button
+          className="button min-h-12 !h-auto"
+          disabled={safeUnavailable}
+          onClick={() => {
+            reconcile(false);
+            onResolved?.();
+          }}
+        >
+          {safe
+            ? 'I verified no execution or pending proposal'
+            : 'I verified no successful or pending transaction'}
+        </button>
+        <button
+          className="button min-h-12 !h-auto"
+          disabled={safeUnavailable}
+          onClick={() => {
+            reconcile(true);
+            onResolved?.();
+          }}
+        >
+          I verified successful execution
+        </button>
+      </div>
+    );
+  if (!tracking) return null;
+  return (
+    <div className="text-center break-all p-2">
+      <code>{tracking.id}</code>
+      {tracking.unknown && (
+        <p role="status">
+          Status unavailable. Retrying…{' '}
+          <button className="button" onClick={tracking.retry}>
+            Check status
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+function Session({ children }: { children: ReactNode }) {
+  const value = useCollection();
+  const { safe, wrongChain } = useWallet();
+  return (
+    <Context.Provider value={value}>
+      {value.safeUnavailable && (
+        <p role="status">Safe connection interrupted. Retrying… Actions are paused.</p>
+      )}
+      {safe?.readOnly && !wrongChain && !value.safeUnavailable && (
+        <p role="status" className="safe-read-only">
+          Read-only access. In Safe, connect a wallet that can propose transactions for this account.
+        </p>
+      )}
+      {value.failed && <p role="alert">Cannot refresh Ethereum data. Retrying…</p>}
+      {(value.walletFailed || value.syncing) && (
+        <div className="text-center p-2" role="status">
+          {value.walletFailed ? 'Wallet data unavailable. Retrying…' : 'Confirmed. Updating wallet data…'}{' '}
+          <button className="button" onClick={value.retryWallet}>
+            Retry wallet data
+          </button>
+        </div>
+      )}
+      {(!value.withdrawData.withdrawLoading || !location.pathname.startsWith('/wallet')) && (
+        <TransactionStatus />
+      )}
+      {children}
+    </Context.Provider>
+  );
+}
+
+export function CollectionProvider({ children }: { children: ReactNode }) {
+  const { address, safe, wrongChain } = useWallet();
+  return <Session key={safe?.key ?? String(address) + wrongChain}>{children}</Session>;
 }

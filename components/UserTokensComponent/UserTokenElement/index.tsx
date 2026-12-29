@@ -13,34 +13,37 @@ interface Props {
   popupCallback: () => void;
 }
 
-const CURRENT_TIMESTAMP = (new Date()).getTime() / 1000;
-
 const UserTokenElement = ({ token, popupCallback }: Props) => {
-  const tokenId = token.tokenId.toNumber();
+  const tokenId = Number(token.tokenId);
 
-  const {
-    userWallet,
-    handleSelectedToken,
-    diamondHandsTimeFrame,
-  } = useCollectionContext();
+  const { userWallet, handleSelectedToken, diamondHandsTimeFrame } = useCollectionContext();
 
   const tokenCheckboxLabel = `${userWallet.selectedTokens.includes(tokenId) ? 'Deselect' : 'Select'} token #${tokenId}`;
 
-  const isDiamondHandsHolderToken = (ownershipStartTimestamp: number) => diamondHandsTimeFrame === undefined ? false : ownershipStartTimestamp + diamondHandsTimeFrame < CURRENT_TIMESTAMP;
+  const isDiamondHandsHolderToken = (ownershipStartTimestamp: number) =>
+    diamondHandsTimeFrame === undefined
+      ? false
+      : ownershipStartTimestamp + diamondHandsTimeFrame < Date.now() / 1000;
 
   return (
     <li className={styles.tokenListElement}>
       <input
         type="checkbox"
         checked={userWallet.selectedTokens.includes(tokenId)}
-        disabled={token.tokenBalance.eq(0)}
+        disabled={token.tokenBalance === 0n}
         onChange={() => handleSelectedToken(tokenId)}
-        aria-label={token.tokenBalance.eq(0) ? 'This token has nothing to withdraw' : tokenCheckboxLabel}
+        aria-label={token.tokenBalance === 0n ? 'This token has nothing to withdraw' : tokenCheckboxLabel}
       />
       <TokenThumbnail tokenId={tokenId} callback={popupCallback} className={styles.hideable} />
-      <div className={styles.tokenId} onClick={popupCallback}>#{tokenId}<IoIosEye /></div>
+      <button className={styles.tokenId} onClick={popupCallback}>
+        #{tokenId}
+        <IoIosEye />
+      </button>
       <div className={styles.tokenBalance}>{formatEtherValue(token.tokenBalance)} ETH</div>
-      <div className={styles.tokenOwnerSince} title={parseDate(token.ownershipStartTimestamp)}>{isDiamondHandsHolderToken(token.ownershipStartTimestamp.toNumber()) && <GrDiamond />}{moment(token.ownershipStartTimestamp.mul(1000).toNumber()).fromNow()}</div>
+      <div className={styles.tokenOwnerSince} title={parseDate(token.ownershipStartTimestamp)}>
+        {isDiamondHandsHolderToken(Number(token.ownershipStartTimestamp)) && <GrDiamond />}
+        {moment(Number(token.ownershipStartTimestamp) * 1000).fromNow()}
+      </div>
     </li>
   );
 };

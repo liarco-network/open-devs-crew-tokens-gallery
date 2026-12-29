@@ -6,7 +6,11 @@ html,
 body {
   font-family: 'Rubik', sans-serif;
   @apply scroll-smooth;
-  @apply text-slate-900;
+  @apply bg-white text-slate-900;
+}
+
+.safe-read-only {
+  @apply bg-slate-100 px-4 py-3 text-center text-sm text-slate-800;
 }
 
 @font-face {
@@ -50,4 +54,35 @@ a {
   & > svg {
     @apply w-5 h-auto;
   }
+}
+
+dialog.overlay {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+
+  &::backdrop { background: transparent; }
+}
+
+:focus-visible {
+  outline: 3px solid #0369a1;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}
+
+@media (max-width: 360px) {
+  .button { padding-inline: 0.65rem; }
 }

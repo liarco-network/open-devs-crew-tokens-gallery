@@ -1,52 +1,49 @@
-import { BigNumber, ethers } from 'ethers';
-
 export interface TokenData {
-  tokenId: BigNumber;
+  tokenId: bigint;
   ownerAddress: string;
-  ownershipStartTimestamp: BigNumber;
-  tokenBalance: BigNumber;
-  ownerLatestActivityTimestamp: BigNumber;
+  ownershipStartTimestamp: bigint;
+  tokenBalance: bigint;
+  ownerLatestActivityTimestamp: bigint;
 }
 
-export const parseDate = (timestamp: BigNumber | number) => {
-  const dateTimestamp = (typeof timestamp === 'number') ? timestamp : timestamp.toNumber();
-  const date = new Date(1000 * dateTimestamp);
-
-  return `${date.getUTCFullYear()}-${date.getMonth() + 1}-${date.getUTCDate()} ${formatZero(date.getUTCHours())}:${formatZero(date.getUTCMinutes())} UTC`
+export function parseDateWithoutTime(timestamp: bigint | number) {
+  const d = new Date(Number(timestamp) * 1000);
+  return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
 }
 
-export const parseDateWithoutTime = (timestamp: BigNumber | number) => {
-  const dateTimestamp = (typeof timestamp === 'number') ? timestamp : timestamp.toNumber();
-  const date = new Date(1000 * dateTimestamp);
-
-  return `${date.getUTCFullYear()}-${date.getMonth() + 1}-${date.getUTCDate()}`
+export function parseDate(timestamp: bigint | number) {
+  const time = new Date(Number(timestamp) * 1000).toISOString().slice(11, 16);
+  return parseDateWithoutTime(timestamp) + ' ' + time + ' UTC';
 }
 
-const formatZero = (time: number) => {
-  return time >= 10 ? time : '0'+time;
+export function getSafeLatestActivityTimestamp(latest: bigint, tokens: TokenData[]) {
+  if (latest !== 0n) return Number(latest);
+  return tokens.reduce(
+    (oldest, t) => Math.min(oldest, Number(t.ownershipStartTimestamp)),
+    Number(tokens[0]?.ownershipStartTimestamp ?? 0n),
+  );
 }
 
-export const getSafeLatestActivityTimestamp = (latestWithdrawTimestamp: BigNumber, userTokens: TokenData[]) => {
-  if (!latestWithdrawTimestamp.eq(0)) {
-    return latestWithdrawTimestamp.toNumber();
+export function formatEtherValue(wei: bigint) {
+  const milli = wei / 10n ** 15n;
+  if (milli === 0n) return '< 0.001';
+  return `${milli / 1000n}.${String(milli % 1000n).padStart(3, '0')}`;
+}
+
+export function eligibleToken(tokens: TokenData[], threshold: number, now: number) {
+  let oldest: TokenData | undefined;
+  for (const token of tokens) {
+    if (
+      Number(token.ownershipStartTimestamp) + threshold < now &&
+      (!oldest || token.ownershipStartTimestamp < oldest.ownershipStartTimestamp)
+    )
+      oldest = token;
   }
-
-  let latestTimestamp = userTokens[0].ownershipStartTimestamp.toNumber();
-  userTokens.map((token) => {
-    if (token.ownershipStartTimestamp.lt(latestTimestamp)) {
-      latestTimestamp = token.ownershipStartTimestamp.toNumber();
-    }
-  });
-
-  return latestTimestamp;
+  return oldest && Number(oldest.tokenId);
 }
 
-export const formatEtherValue = (value: BigNumber): string => {
-  const floatValue = parseFloat(ethers.utils.formatEther(value));
-
-  if (floatValue < 0.001) {
-    return '< 0.001';
-  }
-
-  return (Math.floor(floatValue * 1000) / 1000).toFixed(3);
+// The metadata index uses even-length, byte-aligned hexadecimal IDs.
+export function traitKey(id: bigint) {
+  const hex = id.toString(16);
+  return '0x' + (hex.length % 2 ? '0' : '') + hex;
 }
