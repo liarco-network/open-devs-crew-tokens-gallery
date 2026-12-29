@@ -58,9 +58,17 @@ Safe web app frame on Mainnet. Read-only Safes cannot propose transactions.
 
 [Contract actions](scripts/contract.ts) simulate the selected call before submission.
 Check the account, network and token IDs in your wallet. A Safe proposal requires
-approval and execution. Both paths wait for a successful receipt. Pending state
-lives in memory. If the tab closes, the account changes or confirmation fails,
-check the wallet or Safe history and Etherscan before retrying.
+approval and execution. Both paths wait for a successful receipt. [Pending operations](scripts/useTransaction.ts)
+are tracked per Mainnet account and wallet type. When session storage is available,
+the same tab can resume tracking an accepted proposal or transaction after reload.
+Check status retries reads only. A confirmed refresh stays locked until a newer
+activity timestamp arrives. If storage is blocked, the tab closes or the wallet
+returns no identifier, check wallet or Safe history and Etherscan before retrying.
+
+Wallet read failures disable actions while public browsing remains available.
+[Metadata](scripts/useMetadata.ts) is revalidated after one hour or a supply change.
+If the CDN fails, saved traits remain visible with a retry control in token details.
+Automatic retries run once a minute while the failure persists.
 
 ## Static hosting
 

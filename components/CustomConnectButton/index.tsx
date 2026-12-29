@@ -22,20 +22,19 @@ export default function CustomConnectButton() {
                 : 'Safe ' + address?.slice(0, 6)}
       </Button>
     );
-  if (wrongChain)
-    return (
-      <Button
-        className={styles.wrongNetworkButton}
-        aria-label="Switch to Ethereum Mainnet"
-        onClick={switchNetwork}
-      >
-        <BiUnlink />
-        <span>Wrong network</span>
-      </Button>
-    );
   const label = address ? address.slice(0, 6) + '…' + address.slice(-4) : 'Connect';
   return (
     <>
+      {wrongChain && (
+        <Button
+          className={styles.wrongNetworkButton}
+          aria-label="Switch to Ethereum Mainnet"
+          onClick={switchNetwork}
+        >
+          <BiUnlink />
+          <span>Wrong network</span>
+        </Button>
+      )}
       <Button
         className={address ? undefined : styles.connectWalletButton}
         disabled={!ready}

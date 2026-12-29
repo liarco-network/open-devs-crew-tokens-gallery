@@ -100,7 +100,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     },
     switchNetwork() {
       void switchChain(config, { chainId: mainnet.id }).catch(() =>
-        toast.error('Switch to Ethereum Mainnet in your wallet.'),
+        toast.error('Switch to Ethereum Mainnet in your wallet.', { position: 'bottom-center' }),
       );
     },
   };

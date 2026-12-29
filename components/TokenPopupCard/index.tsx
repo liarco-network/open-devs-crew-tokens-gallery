@@ -25,7 +25,7 @@ const TIMEOUT_DURATION_MS = 3000;
 const TokenPopupCard = ({ token, callback }: Props) => {
   const [timeoutRequest, setTimeoutRequest] = useState(false);
 
-  const { traitsData, tokensTraitData } = useCollectionContext();
+  const { traitsData, tokensTraitData, retryMetadata } = useCollectionContext();
 
   const tokenTraits = tokensTraitData?.[traitKey(token.tokenId)];
 
@@ -110,10 +110,18 @@ const TokenPopupCard = ({ token, callback }: Props) => {
                       );
                     })}
                   </dl>
-                ) : !timeoutRequest ? (
+                ) : retryMetadata ? null : !timeoutRequest ? (
                   <p>LOADING DATA</p>
                 ) : (
                   <p className={styles.notAvailable}>Data is not available for this token yet!</p>
+                )}
+                {retryMetadata && (
+                  <div role="status">
+                    Metadata unavailable. {tokenTraits && 'Showing saved traits.'}{' '}
+                    <button className="button" onClick={retryMetadata}>
+                      Retry metadata
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

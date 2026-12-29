@@ -3,7 +3,7 @@ import styles from './WithdrawPopup.module.scss';
 
 import { useMemo } from 'react';
 
-import { useCollectionContext } from '../../scripts/CollectionContext';
+import { TransactionStatus, useCollectionContext } from '../../scripts/CollectionContext';
 import { formatEtherValue } from '../../scripts/utils/Aux';
 import TransactionLinkEtherscan from '../util/TransactionLinkEtherscan';
 import TokenThumbnail from '../TokenThumbnail';
@@ -91,6 +91,7 @@ const WithdrawPopup = ({ closePopupCallback }: Props) => {
               <p role="status" className={styles.subMessage}>
                 {progress}
               </p>
+              <TransactionStatus />
               <Button onClick={closePopupCallback}>Hide</Button>
             </div>
           )}

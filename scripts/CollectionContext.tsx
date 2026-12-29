@@ -1,74 +1,22 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { toast } from 'react-toastify';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useWallet } from './Wallet';
-import { execute, snapshot, type Action } from './contract';
+import { publicSnapshot, walletSnapshot, type Action } from './contract';
 import { eligibleToken } from './utils/Aux';
+import { useMetadata } from './useMetadata';
+import { useTransaction } from './useTransaction';
 
-interface Metadata {
-  traitsData: { name: string; values: string[] }[];
-  tokensData: Record<string, { openRarity: { rank: number; score: number }; traits: number[] }>;
-}
-
-function useMetadata(total?: bigint) {
-  const [data, setData] = useState<Metadata>();
-  useEffect(() => {
-    if (!total) return;
-    const key = 'token_general_data';
-    const controller = new AbortController();
-    try {
-      const previous = JSON.parse(localStorage.getItem(key) || 'null');
-      if (
-        previous?.traitsData &&
-        previous.tokensData &&
-        BigInt(Object.keys(previous.tokensData).length) === total
-      ) {
-        setData(previous);
-        return;
-      }
-    } catch {
-      /* Storage is optional. */
-    }
-    fetch('https://cdn.opendevs.io/data/public/general.json', { signal: controller.signal })
-      .then((response) => (response.ok ? response.json() : undefined))
-      .then((result) => {
-        if (!Array.isArray(result?.traitsData) || !result.tokensData || controller.signal.aborted) return;
-        setData(result);
-        try {
-          localStorage.setItem(key, JSON.stringify(result));
-        } catch {
-          /* Quota or private mode. */
-        }
-      })
-      .catch(() => {
-        /* Keep on-chain data visible when the CDN is down. */
-      });
-    return () => controller.abort();
-  }, [total]);
-  return data;
-}
-
-function useCollection() {
-  const { address, safe, wrongChain } = useWallet();
-  const account = wrongChain ? undefined : address;
-  const [state, setState] = useState<Awaited<ReturnType<typeof snapshot>>>();
+function usePolling<T>(read: () => Promise<T> | undefined, revision: number) {
+  const [result, setResult] = useState<{ state: T | undefined; revision: number }>();
   const [failed, setFailed] = useState(false);
-  const [revision, reload] = useState(0);
-  const [selected, setSelected] = useState<number[]>([]);
-  const [progress, setProgress] = useState('');
-  const [withdrawing, setWithdrawing] = useState(false);
-  const [error, setError] = useState('');
-  const [confirmed, setConfirmed] = useState<string>();
-  const pending = useRef<AbortController>();
-  const metadata = useMetadata(state?.total);
-
+  const [attempt, retry] = useState(0);
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function update() {
       try {
-        const next = await snapshot(account);
+        const next = await read();
         if (!stopped) {
-          setState(next);
+          setResult({ state: next, revision });
           setFailed(false);
         }
       } catch {
@@ -82,43 +30,57 @@ function useCollection() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [account, revision]);
-  useEffect(() => () => pending.current?.abort(), []);
+  }, [read, revision, attempt]);
 
+  return {
+    state: result?.state,
+    current: result?.revision === revision,
+    failed,
+    retry: () => retry((n) => n + 1),
+  };
+}
+function useCollection() {
+  const { address, safe, wrongChain } = useWallet();
+  const account = wrongChain ? undefined : address;
+  const [revision, reload] = useState(0);
+  const [selected, setSelected] = useState<number[]>([]);
+  const { state, failed } = usePolling(publicSnapshot, revision);
+  const readWallet = useCallback(() => (account ? walletSnapshot(account) : undefined), [account]);
+  const wallet = usePolling(readWallet, revision);
+  const { data: metadata, retryMetadata } = useMetadata(state?.total);
+  const onConfirmed = useCallback((action: Action) => {
+    if (action.kind === 'withdraw') setSelected((ids) => ids.filter((id) => !action.ids.includes(id)));
+    reload((n) => n + 1);
+  }, []);
+  const { send, progress, error, confirmed, reset, withdrawing, syncing, tracking } = useTransaction(
+    account,
+    safe,
+    wallet.current ? wallet.state?.latest : undefined,
+    onConfirmed,
+  );
   const tokens = account
     ? state?.tokens.filter((t) => t.ownerAddress.toLowerCase() === account.toLowerCase())
     : undefined;
   const eligible = new Set(tokens?.filter((t) => t.tokenBalance > 0n).map((t) => Number(t.tokenId)));
   const selectedTokens = selected.filter((id) => eligible.has(id));
-  const holder = state && tokens ? eligibleToken(tokens, state.holding, Date.now() / 1000) : undefined;
-  const canWrite = !!account && !failed && !safe?.readOnly && !progress;
-  async function send(action: Action) {
-    if (!canWrite || !account || pending.current) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setError('');
-    setWithdrawing(action.kind === 'withdraw');
-    setProgress('Check your wallet…');
-    try {
-      const hash = await execute(action, account, safe, controller.signal, setProgress);
-      if (controller.signal.aborted) return;
-      if (action.kind === 'withdraw') {
-        setConfirmed(hash);
-        setSelected([]);
-      } else toast.success('Your inactivity period has been reset successfully!');
-      reload((n) => n + 1);
-    } catch {
-      if (!controller.signal.aborted) {
-        const warning = 'Not confirmed. Check your wallet or Safe history before retrying.';
-        if (action.kind === 'withdraw') setError(warning);
-        else toast.error(warning);
-      }
-    } finally {
-      pending.current = undefined;
-      setProgress('');
-    }
-  }
+  const holder =
+    wallet.state && tokens ? eligibleToken(tokens, wallet.state.holding, Date.now() / 1000) : undefined;
+
+  const canWrite =
+    !!account &&
+    !!state &&
+    !!wallet.state &&
+    wallet.current &&
+    !failed &&
+    !wallet.failed &&
+    !safe?.readOnly &&
+    !progress;
   return {
+    tracking,
+    syncing,
+    walletFailed: wallet.failed,
+    retryWallet: wallet.retry,
+    retryMetadata,
     failed,
     canWrite,
     progress,
@@ -128,25 +90,25 @@ function useCollection() {
       tokensData: tokens,
       selectedTokens,
       diamondHolderToken: holder,
-      latestWithdrawTimestamp: state?.latest,
+      latestWithdrawTimestamp: wallet.state?.latest,
     },
     handleSelectedToken: (id: number) =>
       setSelected((ids) => (ids.includes(id) ? ids.filter((n) => n !== id) : [...ids, id])),
     setAllSelectedTokens: (all: boolean) => setSelected(all ? [...eligible] : []),
     withdrawData: {
       withdraw: () =>
-        holder && selectedTokens.length && void send({ kind: 'withdraw', holder, ids: selectedTokens }),
-      reset: () => {
-        setError('');
-        setConfirmed(undefined);
-      },
+        canWrite &&
+        holder &&
+        selectedTokens.length &&
+        void send({ kind: 'withdraw', holder, ids: selectedTokens }),
+      reset,
       withdrawLoading: withdrawing && !!progress,
       withdrawSuccess: !!confirmed,
       withdrawTransactionHash: confirmed,
     },
-    refresh: () => void send({ kind: 'refresh' }),
-    addressInactivityTimeFrame: state?.inactivity,
-    diamondHandsTimeFrame: state?.holding,
+    refresh: () => canWrite && void send({ kind: 'refresh' }),
+    addressInactivityTimeFrame: wallet.state?.inactivity,
+    diamondHandsTimeFrame: wallet.state?.holding,
     tokensData: state?.tokens,
     traitsData: metadata?.traitsData,
     tokensTraitData: metadata?.tokensData,
@@ -156,11 +118,37 @@ function useCollection() {
 const Context = createContext<ReturnType<typeof useCollection> | null>(null);
 export const useCollectionContext = () => useContext(Context)!;
 
+export function TransactionStatus() {
+  const { tracking } = useCollectionContext();
+  if (!tracking) return null;
+  return (
+    <div className="text-center break-all p-2">
+      <code>{tracking.id}</code>
+      {tracking.unknown && (
+        <p role="status">
+          Status unavailable. Retrying…{' '}
+          <button className="button" onClick={tracking.retry}>
+            Check status
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
 function Session({ children }: { children: ReactNode }) {
   const value = useCollection();
   return (
     <Context.Provider value={value}>
       {value.failed && <p role="alert">Cannot refresh Ethereum data. Retrying…</p>}
+      {(value.walletFailed || value.syncing) && (
+        <div className="text-center p-2" role="status">
+          {value.walletFailed ? 'Wallet data unavailable. Retrying…' : 'Confirmed. Updating wallet data…'}{' '}
+          <button className="button" onClick={value.retryWallet}>
+            Retry wallet data
+          </button>
+        </div>
+      )}
+      {!value.withdrawData.withdrawLoading && <TransactionStatus />}
       {children}
     </Context.Provider>
   );

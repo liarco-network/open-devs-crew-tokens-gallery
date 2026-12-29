@@ -21,22 +21,22 @@ export async function getSafe() {
   const info = await read(sdk.safe.getInfo());
   const address = getAddress(info.safeAddress);
   const key = [address, info.chainId, info.threshold, info.isReadOnly].join(':');
-  async function verify() {
-    if (info.chainId !== 1 || info.isReadOnly || (await getSafe()).key !== key)
+  async function verify(write: boolean) {
+    if (info.chainId !== 1 || (write && info.isReadOnly) || (await getSafe()).key !== key)
       throw new Error('Check the active Safe and network.');
   }
   async function propose(to: Address, data: Hex, signal: AbortSignal) {
-    await verify();
+    await verify(true);
     const result = await read(sdk.eth.call([{ from: address, to, data, value: '0x0' }, 'latest']));
     if (result !== '0x') throw new Error('Unexpected simulation result.');
-    await verify();
+    await verify(true);
     signal.throwIfAborted();
     const { safeTxHash } = await sdk.txs.send({ txs: [{ to, data, value: '0' }] });
     if (!isHash(safeTxHash)) throw new Error('Cannot verify proposal.');
     return safeTxHash;
   }
   async function status(id: Hex) {
-    await verify();
+    await verify(false);
     const tx = await read(sdk.txs.getBySafeTxHash(id));
     const details = tx.detailedExecutionInfo;
     if (
@@ -46,8 +46,7 @@ export async function getSafe() {
       details.safeTxHash.toLowerCase() !== id.toLowerCase()
     )
       throw new Error('Unknown Safe transaction.');
-    if (tx.txStatus === 'CANCELLED' || tx.txStatus === 'FAILED')
-      throw new Error('Proposal cancelled or failed.');
+    if (tx.txStatus === 'CANCELLED' || tx.txStatus === 'FAILED') return null;
     if (tx.txStatus === 'SUCCESS' && tx.txHash && isHash(tx.txHash)) return tx.txHash;
   }
   return { key, address, chainId: info.chainId, readOnly: info.isReadOnly, propose, status };
