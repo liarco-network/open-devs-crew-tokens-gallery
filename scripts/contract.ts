@@ -41,6 +41,7 @@ export async function submit(
   account: Address,
   safe: SafeSession | undefined,
   signal: AbortSignal,
+  beforeProposal: () => void,
 ) {
   const data =
     action.kind === 'withdraw'
@@ -51,7 +52,7 @@ export async function submit(
         })
       : encodeFunctionData({ abi, functionName: 'refreshLatestWithdrawalTimestamp' });
   signal.throwIfAborted();
-  if (safe) return { proposal: await safe.propose(address, data, signal) } as const;
+  if (safe) return { proposal: await safe.propose(address, data, signal, beforeProposal) } as const;
   const wallet = (await getConnectorClient(config, { chainId: 1, account })).extend(walletActions);
   const tx = { account, to: address, data, value: 0n };
   const simulation = await client.call(tx);

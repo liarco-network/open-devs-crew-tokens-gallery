@@ -5,22 +5,21 @@ import { submit, confirm, type Action } from './contract';
 import type { SafeSession } from './safe';
 
 type Operation = { action: Action; previous: string } & (
-  | { phase: 'signing' }
-  | { phase: 'proposal' | 'receipt' | 'sync'; id: Hash }
+  | { phase: 'signing' | 'requesting' | 'unresolved' }
+  | { phase: 'proposal' | 'receipt'; id: Hash }
+  | { phase: 'sync'; id?: Hash }
 );
 function restore(key: string): Operation | undefined {
   try {
     const op = JSON.parse(sessionStorage.getItem(key) || 'null');
-    if (
-      !op ||
-      !op.action ||
-      typeof op.id !== 'string' ||
-      !isHash(op.id) ||
-      !['proposal', 'receipt', 'sync'].includes(op.phase) ||
-      typeof op.previous !== 'string' ||
-      !/^\d+$/.test(op.previous)
-    )
-      return;
+    if (!op?.action || typeof op.previous !== 'string' || !/^\d+$/.test(op.previous)) return;
+    const safeKey = key.startsWith('gallery:1:safe:');
+    const validHash = typeof op.id === 'string' && isHash(op.id);
+    if (op.phase === 'unresolved') {
+      if (!safeKey) return;
+    } else if (op.phase === 'sync') {
+      if (op.action.kind !== 'refresh' || (!validHash && !(safeKey && op.id === undefined))) return;
+    } else if (!validHash || !(op.phase === 'receipt' || (safeKey && op.phase === 'proposal'))) return;
     if (
       op.action.kind === 'refresh' ||
       (op.action.kind === 'withdraw' &&
@@ -50,7 +49,11 @@ function createStore(key: string) {
       current = op;
       try {
         if (!op) sessionStorage.removeItem(key);
-        else if (op.phase !== 'signing') sessionStorage.setItem(key, JSON.stringify(op));
+        else if (op.phase !== 'signing') {
+          // A new document cannot receive the former document's outstanding SDK response.
+          const saved = op.phase === 'requesting' ? { ...op, phase: 'unresolved' } : op;
+          sessionStorage.setItem(key, JSON.stringify(saved));
+        }
       } catch {
         /* Keep the in-memory lock in private mode. */
       }
@@ -66,6 +69,8 @@ function storeFor(key: string) {
 
 const messages = {
   signing: 'Check your wallet…',
+  requesting: 'Check your Safe…',
+  unresolved: 'Safe proposal status unknown',
   proposal: 'Safe proposal submitted. Waiting for execution…',
   receipt: 'Submitted. Waiting for confirmation…',
   sync: 'Confirmed. Updating wallet data…',
@@ -102,14 +107,17 @@ export function useTransaction(
     setConfirmed(undefined);
     const { signal } = session.current!;
     try {
-      const result = await submit(action, account, safe, signal);
+      const result = await submit(action, account, safe, signal, () => {
+        store.set({ ...signing, phase: 'requesting' });
+      });
       store.set(
         result.proposal
           ? { ...signing, phase: 'proposal', id: result.proposal }
           : { ...signing, phase: 'receipt', id: result.hash },
       );
     } catch {
-      if (signal.aborted) store.set();
+      if (store.get()?.phase === 'requesting') store.set({ ...signing, phase: 'unresolved' });
+      else if (signal.aborted) store.set();
       else failed(action);
     }
   }
@@ -121,7 +129,7 @@ export function useTransaction(
 
   useEffect(() => {
     setUnknown(false);
-    if (!op || op.phase === 'signing' || op.phase === 'sync') return;
+    if (!op || !('id' in op) || op.phase === 'sync') return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let delay = 5000;
@@ -171,6 +179,17 @@ export function useTransaction(
       setConfirmed(undefined);
       setError('');
     },
+    unresolvedAction: op?.phase === 'unresolved' ? op.action : undefined,
+    reconcile:
+      op?.phase === 'unresolved'
+        ? (executed: boolean) => {
+            if (store.get() !== op) return;
+            if (executed) {
+              store.set(op.action.kind === 'refresh' ? { ...op, phase: 'sync' } : undefined);
+              onConfirmed(op.action);
+            } else store.set();
+          }
+        : undefined,
     progress: op ? messages[op.phase] : '',
     withdrawing: op?.action.kind === 'withdraw',
     syncing: op?.phase === 'sync',

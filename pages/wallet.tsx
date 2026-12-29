@@ -12,10 +12,10 @@ import MessageBox from '../components/MessageBox';
 import OdcLogo from '../assets/images/odc-logo.png';
 
 const Wallet = () => {
-  const { ready, address, wrongChain } = useWallet();
+  const { ready, address, wrongChain, embedded } = useWallet();
   useEffect(() => {
-    if (ready && !address) location.replace('/');
-  }, [ready, address]);
+    if (!embedded && ready && !address) location.replace('/');
+  }, [ready, address, embedded]);
   return (
     <>
       <main className={styles.main}>

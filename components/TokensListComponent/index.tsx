@@ -1,15 +1,14 @@
 import styles from './TokensListComponent.module.scss';
 
-import { useState } from 'react';
+import { useTokenDetails } from '../../scripts/useTokenDetails';
 
 import { useCollectionContext } from '../../scripts/CollectionContext';
 import TokenPopupCard from '../TokenPopupCard';
 
-import type { TokenData } from '../../scripts/utils/Aux';
-
 const TokensListComponent = ({ queryParam }: { queryParam: string }) => {
-  const [popupTokenData, setPopupTokenData] = useState<TokenData>();
   const { tokensData } = useCollectionContext();
+  const details = useTokenDetails(tokensData);
+
   const collectionTokenData = tokensData?.filter((token) => token.tokenId.toString().includes(queryParam));
 
   return (
@@ -23,7 +22,7 @@ const TokensListComponent = ({ queryParam }: { queryParam: string }) => {
                 <button
                   className="block w-full text-left"
                   aria-label={`View token #${tokenId}`}
-                  onClick={() => setPopupTokenData(token)}
+                  onClick={() => details.open(token.tokenId)}
                 >
                   <div>
                     <img
@@ -44,9 +43,7 @@ const TokensListComponent = ({ queryParam }: { queryParam: string }) => {
         <p className={styles.noResults}>No results</p>
       )}
 
-      {popupTokenData !== undefined && (
-        <TokenPopupCard token={popupTokenData} callback={() => setPopupTokenData(undefined)} />
-      )}
+      {details.token !== undefined && <TokenPopupCard token={details.token} callback={details.close} />}
     </>
   );
 };

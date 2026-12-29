@@ -91,7 +91,7 @@ const WithdrawPopup = ({ closePopupCallback }: Props) => {
               <p role="status" className={styles.subMessage}>
                 {progress}
               </p>
-              <TransactionStatus />
+              <TransactionStatus onResolved={closePopupCallback} />
               <Button onClick={closePopupCallback}>Hide</Button>
             </div>
           )}

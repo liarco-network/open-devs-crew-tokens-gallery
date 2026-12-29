@@ -65,7 +65,19 @@ Check status retries reads only. A confirmed refresh stays locked until a newer
 activity timestamp arrives. If storage is blocked, the tab closes or the wallet
 returns no identifier, check wallet or Safe history and Etherscan before retrying.
 
+A temporary Safe identity error pauses writes without navigating away. If a
+reload interrupts a Safe request before its ID arrives, check the matching
+account, action and token IDs in Safe history and the queue. Leave pending
+requests locked. Confirm the outcome only after verifying it in Safe. The
+recovery controls never submit a transaction. This protection across reloads
+requires writable session storage in the same tab.
+
+Wallet connections fall back to session storage if local storage is unavailable.
+Public browsing works even when both are denied. A connection may need to be
+re-established after navigation without storage.
 Wallet read failures disable actions while public browsing remains available.
+A successful poll clears selections that are no longer owned or payable.
+Open details follow the token by ID and close if it leaves the current list.
 [Metadata](scripts/useMetadata.ts) is revalidated after one hour or a supply change.
 If the CDN fails, saved traits remain visible with a retry control in token details.
 Automatic retries run once a minute while the failure persists.

@@ -1,9 +1,8 @@
 import styles from './UserTokensComponent.module.scss';
 
-import { useState } from 'react';
+import { useTokenDetails } from '../../scripts/useTokenDetails';
 
 import { useCollectionContext } from '../../scripts/CollectionContext';
-import { TokenData } from '../../scripts/utils/Aux';
 import UserTokenElement from './UserTokenElement';
 import TokenPopupCard from '../TokenPopupCard';
 
@@ -12,8 +11,9 @@ interface Props {
 }
 
 const UserTokensComponent = ({ queryParam }: Props) => {
-  const [popupTokenData, setPopupTokenData] = useState<TokenData>();
   const { userWallet, setAllSelectedTokens } = useCollectionContext();
+  const details = useTokenDetails(userWallet.tokensData);
+
   const queriedTokens = userWallet.tokensData?.filter((t) => t.tokenId.toString().includes(queryParam));
   const visible = new Set(queriedTokens?.map((t) => Number(t.tokenId)));
   const hiddenSelectedTokens = userWallet.selectedTokens.some((id) => !visible.has(id));
@@ -49,7 +49,7 @@ const UserTokensComponent = ({ queryParam }: Props) => {
                 <UserTokenElement
                   key={token.tokenId.toString()}
                   token={token}
-                  popupCallback={() => setPopupTokenData(token)}
+                  popupCallback={() => details.open(token.tokenId)}
                 />
               );
             })}
@@ -59,9 +59,7 @@ const UserTokensComponent = ({ queryParam }: Props) => {
           )}
         </>
       )}
-      {popupTokenData !== undefined && (
-        <TokenPopupCard token={popupTokenData} callback={() => setPopupTokenData(undefined)} />
-      )}
+      {details.token !== undefined && <TokenPopupCard token={details.token} callback={details.close} />}
     </>
   );
 };

@@ -7,7 +7,8 @@ import { getSafeLatestActivityTimestamp, parseDate } from '../../scripts/utils/A
 const WALLET_EXPIRATION_SAFETY_WINDOW = 60 * 86400;
 
 const WalletExpirationNotice = () => {
-  const { userWallet, addressInactivityTimeFrame, refresh, canWrite, progress } = useCollectionContext();
+  const { userWallet, addressInactivityTimeFrame, refresh, canWrite, progress, withdrawData } =
+    useCollectionContext();
   if (
     !userWallet.tokensData?.length ||
     userWallet.latestWithdrawTimestamp === undefined ||
@@ -56,7 +57,7 @@ const WalletExpirationNotice = () => {
         )}
       </p>
       <button className={styles.button} onClick={refresh} disabled={!canWrite}>
-        {progress || 'Refresh inactivity period'}
+        {withdrawData.withdrawLoading ? 'Refresh inactivity period' : progress || 'Refresh inactivity period'}
       </button>
 
       {!isWalletPage ? (

@@ -1,10 +1,10 @@
-import { decodeFunctionData } from 'viem';
+import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult } from 'viem';
 import abi from '../assets/contractAbi.json' with { type: 'json' };
 import { chromium } from 'playwright-core';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { account, mock } from './fixtures.mjs';
+import { account, mock, rpc } from './fixtures.mjs';
 
 const origin = process.env.TEST_ORIGIN ?? 'http://127.0.0.1:4173';
 if (new URL(origin).hostname !== '127.0.0.1') throw new Error('Tests require loopback');
@@ -229,6 +229,14 @@ async function openSafe(page) {
       if(origin!=='https://gallery.example')return
       const safeAddress=window.activeSafe||'${account}',safeTxHash='0x'+'33'.repeat(32)
       if(method==='sendTransactions') {window.sent=params.txs;window.submissions=(window.submissions||0)+1}
+      if(method==='sendTransactions' && window.holdProposal){
+        window.deliver=()=>source.postMessage({id,version:'1.0.0',success:true,data:{safeTxHash}},origin)
+        return
+      }
+      if(method==='getSafeInfo' && window.infoError){
+        source.postMessage({id,version:'1.0.0',success:false,error:'Temporary identity failure'},origin)
+        return
+      }
       if(method==='getTxBySafeTxHash' && window.lookupError) {
         source.postMessage({id,version:'1.0.0',success:false,error:'Not indexed yet'},origin)
         return
@@ -487,3 +495,199 @@ for (const method of [
     await page.getByText('Refresh inactivity period', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.submissions || 0), 0);
   });
+
+async function pendingSafe(page) {
+  const app = await openSafe(page);
+  await page.evaluate(() => (window.holdProposal = true));
+  await app.getByText('Refresh inactivity period', { exact: true }).click();
+  await page.waitForFunction(() => !!window.deliver);
+  return app;
+}
+
+regression('Safe identity outage preserves an outstanding request and its late hash', async (page) => {
+  const app = await pendingSafe(page);
+  await page.evaluate(() => (window.infoError = true));
+  await page.clock.fastForward(4500);
+  await app.getByText(/Safe connection interrupted/).waitFor();
+  assert.equal(page.frames()[1].url(), 'https://gallery.example/wallet');
+  await page.evaluate(() => {
+    window.infoError = false;
+    window.deliver();
+  });
+  await page.clock.fastForward(4500);
+  await app.getByText('0x' + '33'.repeat(32), { exact: true }).waitFor();
+  assert.equal(await app.getByText('Refresh inactivity period', { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.submissions), 1);
+});
+
+regression('Safe reload before receiving a hash requires history reconciliation', async (page) => {
+  const app = await pendingSafe(page);
+  const frame = page.frames()[1];
+  await frame.goto(frame.url());
+  await app.getByText(/Check Safe history/).waitFor();
+  assert.equal(await app.getByText('Refresh inactivity period', { exact: true }).count(), 0);
+  await app.getByRole('button', { name: 'I verified no execution or pending proposal' }).click();
+  await app.getByText('Refresh inactivity period', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.submissions), 1);
+});
+
+regression('denied local storage allows public details and wallet navigation', async (page) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(window, 'localStorage', {
+      get() {
+        throw new DOMException('Denied', 'SecurityError');
+      },
+    }),
+  );
+  await inject(page);
+  await page.goto(origin);
+  const token = page.getByRole('button', { name: 'View token #2', exact: true });
+  await token.focus();
+  await page.keyboard.press('Enter');
+  await page.getByText('Sunset').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await token.evaluate((el) => document.activeElement === el));
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('link', { name: 'Wallet', exact: true }).click();
+  await page.getByText('total balance', { exact: true }).waitFor();
+});
+
+async function nextTokenPoll(page, change) {
+  const functionName = 'getTokensDataInRange';
+  const response = page.waitForResponse(
+    (r) => r.url().includes('publicnode') && readName(r.request()) === functionName,
+  );
+  const handle = async (route) => {
+    const q = route.request().postDataJSON();
+    if (readName(route.request()) !== functionName) return route.fallback();
+    const tokens = decodeFunctionResult({ abi, functionName, data: rpc(q, true) });
+    change(tokens[1]);
+    return route.fulfill({
+      json: { id: q.id, jsonrpc: '2.0', result: encodeFunctionResult({ abi, functionName, result: tokens }) },
+      headers: { 'access-control-allow-origin': '*' },
+    });
+  };
+  await page.route(endpoint, handle);
+  await page.clock.fastForward(14000);
+  await (await response).finished();
+  await page.unroute(endpoint, handle);
+}
+
+regression('lost eligibility prunes only affected selections even if the balance returns', async (page) => {
+  await openWallet(page);
+  for (const id of [2, 3]) await page.getByLabel('Select token #' + id, { exact: true }).check();
+  await nextTokenPoll(page, (t) => (t.tokenBalance = 0n));
+  await page.getByLabel('This token has nothing to withdraw').nth(1).waitFor();
+  await nextTokenPoll(page, (t) => (t.tokenBalance = 20000000000000000n));
+  await page.getByLabel('Select token #2', { exact: true }).waitFor();
+  assert.ok(await page.getByLabel('Deselect token #3', { exact: true }).isChecked());
+});
+
+regression('open public details reflect transfers and updated balances', async (page) => {
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'View token #2', exact: true }).click();
+  await page.getByText(account, { exact: true }).waitFor();
+  const owner = '0x' + '22'.repeat(20);
+  await nextTokenPoll(page, (t) => {
+    t.ownerAddress = owner;
+    t.tokenBalance = 20000000000000000n;
+  });
+  await page.getByText(owner, { exact: true }).waitFor();
+  await page.getByText('0.020 ETH', { exact: true }).waitFor();
+});
+
+regression('open wallet details close when the owned token leaves', async (page) => {
+  await openWallet(page);
+  await page.getByRole('button', { name: '#2', exact: true }).click();
+  await page.getByRole('dialog').waitFor();
+  await nextTokenPoll(page, (t) => (t.ownerAddress = '0x' + '22'.repeat(20)));
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+});
+
+regression('late Safe response stays with its original account', async (page) => {
+  const app = await pendingSafe(page);
+  await page.evaluate(() => (window.activeSafe = '0x' + '22'.repeat(20)));
+  await page.clock.fastForward(4500);
+  await app.getByText('Safe 0x2222', { exact: true }).waitFor();
+  await page.evaluate(() => window.deliver());
+  await app.getByText('Refresh inactivity period', { exact: true }).waitFor();
+  assert.equal(await app.getByText('0x' + '33'.repeat(32)).count(), 0);
+  await page.evaluate(() => (window.activeSafe = undefined));
+  await page.clock.fastForward(4500);
+  await app.getByText('0x' + '33'.repeat(32), { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.submissions), 1);
+});
+
+regression('manually verified Safe execution waits for updated activity', async (page) => {
+  const app = await pendingSafe(page);
+  const frame = page.frames()[1];
+  await frame.goto(frame.url());
+  await app.getByRole('button', { name: 'I verified successful execution' }).click();
+  await app.getByRole('button', { name: 'Retry wallet data' }).waitFor();
+  await frame.goto(frame.url());
+  await app.getByRole('button', { name: 'Retry wallet data' }).waitFor();
+  await app.getByText('total balance', { exact: true }).waitFor();
+  assert.equal(await app.getByText('Refresh inactivity period', { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.submissions), 1);
+});
+
+regression('public gallery works without either browser storage scope', async (page) => {
+  await page.addInitScript(() => {
+    for (const key of ['localStorage', 'sessionStorage'])
+      Object.defineProperty(window, key, {
+        get() {
+          throw new DOMException('Denied', 'SecurityError');
+        },
+      });
+  });
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'View token #2', exact: true }).click();
+  await page.getByText('Sunset').waitFor();
+});
+
+regression('failed public poll preserves selection until a transfer is observed', async (page) => {
+  await openWallet(page);
+  await page.getByLabel('Select token #2', { exact: true }).check();
+  const offline = (r) => (readName(r.request()) === 'getTokensDataInRange' ? failRead(r) : r.fallback());
+  await page.route(endpoint, offline);
+  await page.clock.fastForward(14000);
+  await page.getByText(/Cannot refresh Ethereum data/).waitFor();
+  assert.ok(await page.getByLabel('Deselect token #2', { exact: true }).isChecked());
+  await page.unroute(endpoint, offline);
+  await nextTokenPoll(page, (t) => (t.ownerAddress = '0x' + '22'.repeat(20)));
+  await page.getByRole('button', { name: '#2', exact: true }).waitFor({ state: 'hidden' });
+  await nextTokenPoll(page, () => {});
+  await page.getByLabel('Select token #2', { exact: true }).waitFor();
+});
+
+regression('interrupted Safe withdrawal shows the submitted IDs and never resends', async (page) => {
+  const app = await openSafe(page);
+  await page.evaluate(() => (window.holdProposal = true));
+  await app.getByLabel('Select token #2', { exact: true }).check();
+  await app.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  await app.getByRole('button', { name: 'Yes', exact: true }).click();
+  await page.waitForFunction(() => !!window.deliver);
+  const frame = page.frames()[1];
+  await frame.goto(frame.url());
+  await app.getByRole('button', { name: 'Review interrupted withdrawal', exact: true }).click();
+  const dialog = app.getByRole('dialog');
+  await dialog.getByText(/Withdrawal for tokens #2/).waitFor();
+  await dialog.getByRole('button', { name: 'I verified successful execution' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.submissions), 1);
+});
+
+regression('Safe identity outage pauses new writes until the next successful poll', async (page) => {
+  const app = await openSafe(page);
+  const refresh = app.getByRole('button', { name: 'Refresh inactivity period', exact: true });
+  await refresh.waitFor();
+  await page.evaluate(() => (window.infoError = true));
+  await page.clock.fastForward(4500);
+  await app.getByText(/Safe connection interrupted/).waitFor();
+  assert.ok(await refresh.isDisabled());
+  await page.evaluate(() => (window.infoError = false));
+  await page.clock.fastForward(4500);
+  await app.getByText(/Safe connection interrupted/).waitFor({ state: 'hidden' });
+  assert.ok(await refresh.isEnabled());
+  assert.equal(await page.evaluate(() => window.submissions || 0), 0);
+});

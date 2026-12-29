@@ -9,7 +9,7 @@ import UserTokensComponent from '../UserTokensComponent';
 import WithdrawPopup from '../WithdrawPopup';
 
 const WalletDataComponent = () => {
-  const { withdrawData, progress, error } = useCollectionContext();
+  const { withdrawData, progress, error, unresolvedAction } = useCollectionContext();
   const [isUserWithdrawing, setIsUserWithdrawing] = useState(false);
   const [collectionQuery, setCollectionQuery] = useState('');
   const debouncedCollectionQuery = useSearch(collectionQuery);
@@ -34,7 +34,9 @@ const WalletDataComponent = () => {
 
       {!isUserWithdrawing && (withdrawData.withdrawLoading || withdrawData.withdrawSuccess || error) && (
         <button className="button" onClick={() => setIsUserWithdrawing(true)}>
-          {progress || error || 'View confirmed withdrawal'}
+          {unresolvedAction?.kind === 'withdraw'
+            ? 'Review interrupted withdrawal'
+            : progress || error || 'View confirmed withdrawal'}
         </button>
       )}
       {isUserWithdrawing && <WithdrawPopup closePopupCallback={() => setIsUserWithdrawing(false)} />}

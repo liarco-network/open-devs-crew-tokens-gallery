@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useWallet } from './Wallet';
 import { publicSnapshot, walletSnapshot, type Action } from './contract';
 import { eligibleToken } from './utils/Aux';
@@ -40,11 +40,11 @@ function usePolling<T>(read: () => Promise<T> | undefined, revision: number) {
   };
 }
 function useCollection() {
-  const { address, safe, wrongChain } = useWallet();
+  const { address, safe, wrongChain, safeUnavailable } = useWallet();
   const account = wrongChain ? undefined : address;
   const [revision, reload] = useState(0);
   const [selected, setSelected] = useState<number[]>([]);
-  const { state, failed } = usePolling(publicSnapshot, revision);
+  const { state, failed, current: publicCurrent } = usePolling(publicSnapshot, revision);
   const readWallet = useCallback(() => (account ? walletSnapshot(account) : undefined), [account]);
   const wallet = usePolling(readWallet, revision);
   const { data: metadata, retryMetadata } = useMetadata(state?.total);
@@ -52,16 +52,36 @@ function useCollection() {
     if (action.kind === 'withdraw') setSelected((ids) => ids.filter((id) => !action.ids.includes(id)));
     reload((n) => n + 1);
   }, []);
-  const { send, progress, error, confirmed, reset, withdrawing, syncing, tracking } = useTransaction(
-    account,
-    safe,
-    wallet.current ? wallet.state?.latest : undefined,
-    onConfirmed,
+  const {
+    send,
+    progress,
+    error,
+    confirmed,
+    reset,
+    withdrawing,
+    syncing,
+    tracking,
+    reconcile,
+    unresolvedAction,
+  } = useTransaction(account, safe, wallet.current ? wallet.state?.latest : undefined, onConfirmed);
+  const tokens = useMemo(
+    () =>
+      account
+        ? state?.tokens.filter((t) => t.ownerAddress.toLowerCase() === account.toLowerCase())
+        : undefined,
+    [account, state],
   );
-  const tokens = account
-    ? state?.tokens.filter((t) => t.ownerAddress.toLowerCase() === account.toLowerCase())
-    : undefined;
-  const eligible = new Set(tokens?.filter((t) => t.tokenBalance > 0n).map((t) => Number(t.tokenId)));
+  const eligible = useMemo(
+    () => new Set(tokens?.filter((t) => t.tokenBalance > 0n).map((t) => Number(t.tokenId))),
+    [tokens],
+  );
+  // Only successful snapshots replace tokens. A failed poll or search never prunes selection.
+  useEffect(() => {
+    if (tokens)
+      setSelected((ids) =>
+        ids.every((id) => eligible.has(id)) ? ids : ids.filter((id) => eligible.has(id)),
+      );
+  }, [tokens, eligible]);
   const selectedTokens = selected.filter((id) => eligible.has(id));
   const holder =
     wallet.state && tokens ? eligibleToken(tokens, wallet.state.holding, Date.now() / 1000) : undefined;
@@ -70,12 +90,17 @@ function useCollection() {
     !!account &&
     !!state &&
     !!wallet.state &&
+    publicCurrent &&
     wallet.current &&
     !failed &&
     !wallet.failed &&
+    !safeUnavailable &&
     !safe?.readOnly &&
     !progress;
   return {
+    unresolvedAction,
+    reconcile,
+    safeUnavailable,
     tracking,
     syncing,
     walletFailed: wallet.failed,
@@ -118,8 +143,43 @@ function useCollection() {
 const Context = createContext<ReturnType<typeof useCollection> | null>(null);
 export const useCollectionContext = () => useContext(Context)!;
 
-export function TransactionStatus() {
-  const { tracking } = useCollectionContext();
+export function TransactionStatus({ onResolved }: { onResolved?: () => void } = {}) {
+  const { tracking, reconcile, safeUnavailable, unresolvedAction, userWallet } = useCollectionContext();
+  if (reconcile && unresolvedAction)
+    return (
+      <div className="flex flex-col items-center gap-2 text-center p-2">
+        <p className="break-all">
+          {unresolvedAction.kind === 'refresh'
+            ? 'Inactivity refresh'
+            : 'Withdrawal for tokens ' + unresolvedAction.ids.map((id) => '#' + id).join(', ')}{' '}
+          · Safe {userWallet.address}
+        </p>
+        <p role="alert">
+          Check Safe history and the transaction queue. If the proposal is pending, wait. Do not send it
+          again.
+        </p>
+        <button
+          className="button min-h-12 !h-auto"
+          disabled={safeUnavailable}
+          onClick={() => {
+            reconcile(false);
+            onResolved?.();
+          }}
+        >
+          I verified no execution or pending proposal
+        </button>
+        <button
+          className="button min-h-12 !h-auto"
+          disabled={safeUnavailable}
+          onClick={() => {
+            reconcile(true);
+            onResolved?.();
+          }}
+        >
+          I verified successful execution
+        </button>
+      </div>
+    );
   if (!tracking) return null;
   return (
     <div className="text-center break-all p-2">
@@ -139,6 +199,9 @@ function Session({ children }: { children: ReactNode }) {
   const value = useCollection();
   return (
     <Context.Provider value={value}>
+      {value.safeUnavailable && (
+        <p role="status">Safe connection interrupted. Retrying… Actions are paused.</p>
+      )}
       {value.failed && <p role="alert">Cannot refresh Ethereum data. Retrying…</p>}
       {(value.walletFailed || value.syncing) && (
         <div className="text-center p-2" role="status">
@@ -148,7 +211,9 @@ function Session({ children }: { children: ReactNode }) {
           </button>
         </div>
       )}
-      {!value.withdrawData.withdrawLoading && <TransactionStatus />}
+      {(!value.withdrawData.withdrawLoading || !location.pathname.startsWith('/wallet')) && (
+        <TransactionStatus />
+      )}
       {children}
     </Context.Provider>
   );

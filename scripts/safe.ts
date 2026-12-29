@@ -25,12 +25,13 @@ export async function getSafe() {
     if (info.chainId !== 1 || (write && info.isReadOnly) || (await getSafe()).key !== key)
       throw new Error('Check the active Safe and network.');
   }
-  async function propose(to: Address, data: Hex, signal: AbortSignal) {
+  async function propose(to: Address, data: Hex, signal: AbortSignal, beforeSend: () => void) {
     await verify(true);
     const result = await read(sdk.eth.call([{ from: address, to, data, value: '0x0' }, 'latest']));
     if (result !== '0x') throw new Error('Unexpected simulation result.');
     await verify(true);
     signal.throwIfAborted();
+    beforeSend();
     const { safeTxHash } = await sdk.txs.send({ txs: [{ to, data, value: '0' }] });
     if (!isHash(safeTxHash)) throw new Error('Cannot verify proposal.');
     return safeTxHash;

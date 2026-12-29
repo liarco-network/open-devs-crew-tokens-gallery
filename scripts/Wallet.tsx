@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import {
   connect,
   createConfig,
+  createStorage,
   disconnect,
   getConnection,
   getConnectors,
@@ -18,7 +19,46 @@ import { toast } from 'react-toastify';
 import type { SafeSession } from './safe';
 
 export const rpc = import.meta.env.VITE_RPC_URL || 'https://ethereum-rpc.publicnode.com';
+// Some browsers throw on the storage getter itself. Avoid wagmi's eager default.
+function walletStorage() {
+  for (const key of ['localStorage', 'sessionStorage'] as const) {
+    try {
+      const storage = window[key];
+      storage.getItem('wagmi.store');
+      return createStorage({
+        storage: {
+          getItem(name) {
+            try {
+              return storage.getItem(name);
+            } catch {
+              return null;
+            }
+          },
+          setItem(name, value) {
+            try {
+              storage.setItem(name, value);
+            } catch {
+              /* Quota or access changed. */
+            }
+          },
+          removeItem(name) {
+            try {
+              storage.removeItem(name);
+            } catch {
+              /* Access changed. */
+            }
+          },
+        },
+      });
+    } catch {
+      /* Try the next available storage scope. */
+    }
+  }
+  return null;
+}
+
 export const config = createConfig({
+  storage: walletStorage(),
   chains: [mainnet],
   connectors: [injected()],
   transports: { [mainnet.id]: http(rpc) },
@@ -31,6 +71,7 @@ interface Wallet {
   wrongChain: boolean;
   connectors: readonly Connector[];
   safe?: SafeSession;
+  safeUnavailable: boolean;
   embedded: boolean;
   choose: (connector: Connector) => Promise<void>;
   leave: () => void;
@@ -44,6 +85,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [connection, setConnection] = useState(() => getConnection(config));
   const [connectors, setConnectors] = useState(() => getConnectors(config));
+  const [safeUnavailable, setSafeUnavailable] = useState(false);
   const [safe, setSafe] = useState<SafeSession>();
   useEffect(() => {
     if (embedded) {
@@ -52,9 +94,13 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       async function refresh() {
         try {
           const session = await (await import('./safe')).getSafe();
-          if (!stopped) setSafe((previous) => (previous?.key === session.key ? previous : session));
+          if (!stopped) {
+            setSafe((previous) => (previous?.key === session.key ? previous : session));
+            setSafeUnavailable(false);
+          }
         } catch {
-          if (!stopped) setSafe(undefined);
+          // A failed poll does not mean the Safe disconnected. Keep the pending request alive.
+          if (!stopped) setSafeUnavailable(true);
         } finally {
           if (!stopped) {
             setReady(true);
@@ -86,6 +132,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     address,
     safe,
     embedded,
+    safeUnavailable,
     wrongChain: !!address && (embedded ? safe?.chainId : connection.chainId) !== mainnet.id,
     connectors: announced.length ? announced : connectors,
     async choose(connector) {
